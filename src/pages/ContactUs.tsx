@@ -46,19 +46,34 @@ export default function ContactUs() {
   const faqs = [
     {
       q: 'At what time is the daily zone analysis updated?',
-      a: 'Daily market structure analysis for NIFTY 50 and SENSEX is published before the market opens, usually by 8:30 AM IST on every Indian trading day.',
+      a: 'Daily market structure analysis for NIFTY 50 and SENSEX is published when the structure forms.',
     },
     {
       q: 'Can I draw on the live chart?',
       a: 'Charts are view-only for subscribers. Our analysts draw the supply/demand zones, trendlines, and levels and publish them live, so you always see the latest official analysis in real time.',
     },
-    {
-      q: 'How do I cancel my 7-day trial or active subscription?',
-      a: 'You can easily cancel anytime with 1-click by visiting the My Subscription section in your dashboard, or by emailing support@zonaledge.com.',
-    },
+    // {
+    //   q: 'How do I cancel my 7-day trial or active subscription?',
+    //   a: 'You can easily cancel anytime with 1-click by visiting the My Subscription section in your dashboard, or by emailing support@zonaledge.com.',
+    // },
     {
       q: 'Do you provide buy/sell tips or automated copy trading?',
       a: 'No. Zonal Edge strictly adheres to SEBI guidelines. We do not provide trading tips, stock advice, or managed accounts. We empower traders with pure market structure and educational analysis.',
+    },
+    {
+      q: 'How can I purchase a subscription plan?',
+      a: (
+        <>
+          Contact us via WhatsApp:{' '}
+          <a
+            href="https://wa.me/916383606125"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--accent-indigo)] underline hover:brightness-110"
+          >Chat with us
+          </a>
+        </>
+      ),
     },
   ]
 
@@ -152,10 +167,10 @@ export default function ContactUs() {
               <h3 className="text-sm font-bold text-[var(--text-primary)]">Registered Office</h3>
               <div className="text-xs text-[var(--text-secondary)] space-y-1">
                 <p className="font-semibold text-white">Zonal Edge</p>
-                <p className="text-[11px] text-[var(--text-muted)]">Trade Name: Zonal Edge &middot; Legal Name: Viknesh</p>
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                <p className="text-[11px] text-[var(--text-muted)]">Trade Name: Zonal Edge &middot;</p>
+                {/* <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
                   4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India
-                </p>
+                </p> */}
                 <p className="text-[11px] text-[var(--accent-indigo)] pt-1">
                   https://www.zonaledge.com
                 </p>
@@ -314,7 +329,7 @@ export default function ContactUs() {
               </form>
             )}
           </div>
-          <div className="p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-3">
+          {/* <div className="p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
               <Mail size={20} />
             </div>
@@ -322,7 +337,7 @@ export default function ContactUs() {
             <div className="space-y-1 text-xs text-[var(--text-secondary)]">
               <p><strong>4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</strong></p>
             </div>
-          </div>
+          </div> */}
         </div>
 
         {/* FAQs Section */}
@@ -343,9 +358,8 @@ export default function ContactUs() {
                     <span>{faq.q}</span>
                     <ChevronDown
                       size={16}
-                      className={`text-[var(--text-muted)] transition-transform duration-200 shrink-0 ml-2 ${
-                        isOpen ? 'rotate-180 text-[var(--accent-indigo)]' : ''
-                      }`}
+                      className={`text-[var(--text-muted)] transition-transform duration-200 shrink-0 ml-2 ${isOpen ? 'rotate-180 text-[var(--accent-indigo)]' : ''
+                        }`}
                     />
                   </button>
                   {isOpen && (
@@ -365,7 +379,7 @@ export default function ContactUs() {
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-left">
             <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
             <Link to="/terms" className="hover:text-white transition-colors">Terms & Conditions</Link>

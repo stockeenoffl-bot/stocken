@@ -536,7 +536,7 @@ export default function Landing() {
           {/* 4 Products Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {/* Product 1: Free Trial – 7 Days */}
-            <div
+            {/* <div
               className="p-6 rounded-2xl border flex flex-col justify-between transition-all"
               style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-subtle)' }}
             >
@@ -580,10 +580,10 @@ export default function Landing() {
                   Expires automatically after 7 days
                 </p>
               </div>
-            </div>
+            </div> */}
 
             {/* Product 2: Monthly Subscription */}
-            <div
+            {/* <div
               className="p-6 rounded-2xl border flex flex-col justify-between transition-all relative shadow-xl"
               style={{ backgroundColor: 'rgba(99, 102, 241, 0.08)', borderColor: 'rgba(99, 102, 241, 0.4)' }}
             >
@@ -633,7 +633,7 @@ export default function Landing() {
                   Non-refundable upon billing
                 </p>
               </div>
-            </div>
+            </div> */}
 
             {/* Product 3: Quarterly Subscription */}
             <div
@@ -643,11 +643,14 @@ export default function Landing() {
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-purple-400">Quarterly Plan</span>
                 <h3 className="text-lg font-bold mt-1 mb-2" style={{ color: 'var(--text-primary)' }}>
-                  Quarterly Subscription
+                  Pay 1 get 3 months of access
                 </h3>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <s className="text-sm">₹4,999 / 3 months</s>
+                </div>
                 <div className="flex items-baseline gap-1 mb-3 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span className="text-3xl font-extrabold" style={{ color: 'var(--text-primary)' }}>₹1,299</span>
-                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>/ 3 months</span>
+                  <span className="text-3xl font-extrabold" style={{ color: 'var(--text-primary)' }}>₹1,499</span>
+                  <span className="text-xs" style={{ color: 'var(--text-primary)' }}>/ 3 months</span>
                 </div>
                 <p className="text-xs mb-4 min-h-[32px]" style={{ color: 'var(--text-secondary)' }}>
                   Save over 13% with 3 continuous months of market structure.
@@ -670,14 +673,21 @@ export default function Landing() {
 
               <div>
                 <button
-                  onClick={() => navigate('/register')}
+                  // onClick={() => navigate('/register')}
                   className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
                   style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}
                 >
-                  Get Quarterly Access (₹1,299)
+                  <a
+                    href="https://wa.me/916383606125"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
+                    style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}>
+                    Whatsapp us
+                  </a>
                 </button>
                 <p className="text-[10px] text-center mt-2" style={{ color: 'var(--text-muted)' }}>
-                  Save ₹198 over monthly
+                  Save ₹3,500 - 3 month
                 </p>
               </div>
             </div>
@@ -690,11 +700,14 @@ export default function Landing() {
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Annual Plan</span>
                 <h3 className="text-lg font-bold mt-1 mb-2" style={{ color: 'var(--text-primary)' }}>
-                  Annual Subscription
+                  Pay 6 get 12 months of access
                 </h3>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <s className="text-sm">₹17,999 / 12 months</s>
+                </div>
                 <div className="flex items-baseline gap-1 mb-3 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                   <span className="text-3xl font-extrabold" style={{ color: 'var(--text-primary)' }}>₹4,999</span>
-                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>/ 12 months</span>
+                  <span className="text-xs" style={{ color: 'var(--text-primary)' }}>/ 12 months</span>
                 </div>
                 <p className="text-xs mb-4 min-h-[32px]" style={{ color: 'var(--text-secondary)' }}>
                   Complete 1-year institutional zone access & maximum savings.
@@ -717,14 +730,20 @@ export default function Landing() {
 
               <div>
                 <button
-                  onClick={() => navigate('/register')}
+                  // onClick={() => navigate('/register')}
                   className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
-                  style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}
-                >
-                  Get Annual Access (₹4,999)
+                  style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}>
+                  <a
+                    href="https://wa.me/916383606125"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
+                    style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}>
+                    Whatsapp us
+                  </a>
                 </button>
                 <p className="text-[10px] text-center mt-2" style={{ color: 'var(--text-muted)' }}>
-                  Save ₹989 annually
+                  Save ₹13,000 annually
                 </p>
               </div>
             </div>
@@ -742,7 +761,7 @@ export default function Landing() {
             <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-1.5">
               <span className="text-xs font-bold text-amber-400 uppercase tracking-wider">Cancellation Policy</span>
               <p className="text-xs text-[var(--text-secondary)] italic leading-relaxed">
-                “Users can cancel their subscription at any time during the free trial period. Once the free trial ends and a paid subscription begins, the subscription payment is non-refundable. Users should review the applicable subscription terms before proceeding with payment.”
+                “The subscription payment is non-refundable. Users should review the applicable subscription terms before proceeding with payment.”
               </p>
             </div>
           </div>
@@ -800,8 +819,8 @@ export default function Landing() {
               </p>
               <div className="pt-1 text-[11px] text-[var(--text-muted)] space-y-1">
                 <p><strong>Trade Name:</strong> Zonal Edge</p>
-                <p><strong>Legal Name:</strong> Viknesh</p>
-                <p><strong>Registered Address:</strong> 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+                {/* <p><strong>Legal Name:</strong> Viknesh</p> */}
+                {/* <p><strong>Registered Address:</strong> 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
                 <p><strong>Business Email:</strong> support@zonaledge.com</p>
               </div>
 

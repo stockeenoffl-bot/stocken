@@ -130,13 +130,13 @@ export default function AboutUs() {
             <div className="p-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] space-y-1 text-xs">
               <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold block">Trade Name</span>
               <p className="text-white font-bold text-sm">Zonal Edge</p>
-              <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold block pt-2">Legal Name (Proprietor)</span>
-              <p className="text-white font-bold text-sm">Viknesh</p>
+              {/* <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold block pt-2">Legal Name (Proprietor)</span>
+              <p className="text-white font-bold text-sm">Viknesh</p> */}
             </div>
 
             <div className="p-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] space-y-1 text-xs">
               <span className="text-[10px] text-[var(--text-muted)] uppercase font-bold block">Registered Address</span>
-              <p className="text-white font-medium">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+              {/* <p className="text-white font-medium">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
               <div className="pt-2 flex flex-col gap-1 text-[11px] text-[var(--text-muted)]">
                 <span>Official Business Email: <strong className="text-white">support@zonaledge.com</strong></span>
                 <span>Website: <strong className="text-white">https://www.zonaledge.com</strong></span>
@@ -208,7 +208,7 @@ export default function AboutUs() {
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-left">
             <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
             <Link to="/terms" className="hover:text-white transition-colors">Terms & Conditions</Link>

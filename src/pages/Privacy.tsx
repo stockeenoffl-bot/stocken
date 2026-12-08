@@ -155,7 +155,7 @@ export default function Privacy() {
                   <span>Data Fiduciary & Business Operator</span>
                 </div>
                 <p className="text-xs text-indigo-200 leading-relaxed">
-                  This website is operated by <strong>Zonal Edge</strong>, having its principal place of business at <strong>4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</strong>. Represented by its legal proprietor <strong>Viknesh</strong>.
+                  This website is operated by <strong>Zonal Edge</strong>.
                 </p>
               </div>
 
@@ -320,7 +320,7 @@ export default function Privacy() {
                 <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-1.5 font-mono text-[11px]">
                   <p className="text-white font-bold">Grievance Officer: Viknesh</p>
                   <p className="text-slate-300">Entity: Zonal Edge</p>
-                  <p className="text-slate-300">Registered Office: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+                  {/* <p className="text-slate-300">Registered Office: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
                   <p className="text-slate-300">Official Email: support@zonaledge.com</p>
                   <p className="text-slate-300">Website: https://www.zonaledge.com</p>
                 </div>
@@ -335,7 +335,7 @@ export default function Privacy() {
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-left">
             <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
             <Link to="/terms" className="hover:text-white transition-colors">Terms & Conditions</Link>

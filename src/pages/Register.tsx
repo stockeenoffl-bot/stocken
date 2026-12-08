@@ -229,7 +229,7 @@ export default function Register() {
                 onChange={(e) => setFullName(e.target.value)}
                 required
                 className="w-full pl-10 pr-3 py-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] text-[var(--text-primary)] text-sm focus:outline-none focus:border-[var(--accent-indigo)] transition-colors"
-                placeholder="Viknesh"
+                placeholder=""
               />
             </div>
           </div>
@@ -414,7 +414,7 @@ export default function Register() {
                 <div className="p-3 rounded-lg border border-indigo-500/30 bg-indigo-500/10 space-y-1">
                   <p className="font-bold text-white">This website is operated by Zonal Edge</p>
                   <p className="text-[11px] text-indigo-200">
-                    Trade Name: Zonal Edge &middot; Legal Name: Viknesh &middot; Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India.
+                    Trade Name: Zonal Edge &middot;
                   </p>
                 </div>
 
