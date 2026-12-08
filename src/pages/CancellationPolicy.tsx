@@ -188,8 +188,8 @@ export default function CancellationPolicy() {
           </div>
           <div className="p-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-xs space-y-1.5">
             <p className="font-bold text-white">Zonal Edge</p>
-            <p className="text-[var(--text-muted)]">Trade Name: Zonal Edge &middot; Legal Name: Viknesh</p>
-            <p className="text-[var(--text-muted)]">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[var(--text-muted)]">Trade Name: Zonal Edge &middot; Legal Name: Viknesh</p> */}
+            {/* <p className="text-[var(--text-muted)]">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
             <p className="text-[var(--text-muted)]">Official Email: support@zonaledge.com</p>
             <p className="text-[var(--text-muted)]">Website: https://www.zonaledge.com</p>
           </div>
@@ -201,7 +201,7 @@ export default function CancellationPolicy() {
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-left">
             <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
             <Link to="/terms" className="hover:text-white transition-colors">Terms & Conditions</Link>
