@@ -159,7 +159,7 @@ export default function Terms() {
                       Website Operator Identification
                     </h3>
                     <p className="text-xs text-indigo-200/90 leading-relaxed">
-                      <strong>This website is operated by Zonal Edge.</strong> All services, subscriptions, and analytical materials offered on Zonal Edge (https://www.zonaledge.com) are governed and provided under the trade name <strong>Zonal Edge</strong>, represented by its legal proprietor <strong>Viknesh</strong>.
+                      <strong>This website is operated by Zonal Edge.</strong> All services, subscriptions, and analytical materials offered on Zonal Edge (https://www.zonaledge.com) are governed and provided under the trade name <strong>Zonal Edge</strong>.
                     </p>
                   </div>
                 </div>
@@ -175,8 +175,8 @@ export default function Terms() {
                 </p>
                 <div className="p-4 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-1 font-mono text-[11px]">
                   <p className="text-white font-bold">Trade Name: Zonal Edge</p>
-                  <p className="text-slate-300">Legal Name: Viknesh</p>
-                  <p className="text-slate-300">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+                  {/* <p className="text-slate-300">Legal Name: Viknesh</p> */}
+                  {/* <p className="text-slate-300">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
                   <p className="text-slate-300">Website: https://www.zonaledge.com</p>
                   <p className="text-slate-300">Official Business Email: support@zonaledge.com</p>
                 </div>
@@ -238,9 +238,9 @@ export default function Terms() {
                   We offer digital subscription tiers providing real-time and end-of-day market structure insights, charts, and OI tools for Indian market indices (NIFTY 50 and SENSEX):
                 </p>
                 <ul className="list-disc pl-5 space-y-1.5">
-                  <li><strong>Free Trial – 7 Days:</strong> ₹0, valid for 7 days. Includes 1 analysis/zone per day and end-of-day (EOD) full market analysis.</li>
-                  <li><strong>Monthly Subscription:</strong> ₹499 per month. Includes multiple market zones, liquidation levels, invalidation levels, detailed market analysis, and Open Interest (OI) data.</li>
-                  <li><strong>Quarterly Subscription:</strong> ₹1,299 per 3 months. Includes all monthly features with extended quarterly access.</li>
+                  {/* <li><strong>Free Trial – 7 Days:</strong> ₹0, valid for 7 days. Includes 1 analysis/zone per day and end-of-day (EOD) full market analysis.</li>
+                  <li><strong>Monthly Subscription:</strong> ₹499 per month. Includes multiple market zones, liquidation levels, invalidation levels, detailed market analysis, and Open Interest (OI) data.</li> */}
+                  <li><strong>Quarterly Subscription:</strong> ₹1,499 per 3 months. Includes all monthly features with extended quarterly access.</li>
                   <li><strong>Annual Subscription:</strong> ₹4,999 per 12 months. Includes full annual access to all market zones, levels, and analytical tools.</li>
                 </ul>
                 <p>
@@ -280,9 +280,9 @@ export default function Terms() {
                 <p>
                   Because our platform provides immediate digital access to real-time market structure calculations, proprietary zones, and analytical models, all payments made on Zonal Edge are final and non-refundable upon order completion.
                 </p>
-                <p>
+                {/* <p>
                   Users are encouraged to utilize the <strong>7-Day Free Trial (₹0)</strong> to evaluate the analytical tools before committing to any paid subscription.
-                </p>
+                </p> */}
               </div>
             </section>
 
@@ -294,15 +294,15 @@ export default function Terms() {
               </h2>
               <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 mb-4">
                 <p className="text-xs text-white font-semibold leading-relaxed">
-                  “Users can cancel their subscription at any time during the free trial period. Once the free trial ends and a paid subscription begins, the subscription payment is non-refundable. Users should review the applicable subscription terms before proceeding with payment.”
+                  “Subscriptions are available for three or twelve months and will automatically cancel at the end of the selected subscription term. The free cancellation policy does not apply. No further action is required to cancel your subscription.”
                 </p>
               </div>
               <div className="space-y-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <p>
-                  <strong>How to Cancel:</strong> You can cancel your subscription at any time with one click by navigating to <strong>My Subscription</strong> inside your dashboard or by emailing our team at <strong>support@zonaledge.com</strong>.
+                  <strong>How to Cancel:</strong> Paid subscriptions automatically end when their selected three-month or twelve-month term expires. No further cancellation request or action is required.
                 </p>
                 <p>
-                  <strong>Effective Timing:</strong> If you cancel during the 7-day trial period, your trial remains active for the full 7 days, and no paid charge will be incurred. If you cancel during an active paid subscription cycle, cancellation takes effect at the end of the paid billing interval, without prorated refunds.
+                  <strong>Effective Timing:</strong> The subscription remains active until the end of the selected term, and access ends when the term expires. The free cancellation policy does not apply to paid subscriptions.
                 </p>
               </div>
             </section>
@@ -341,7 +341,7 @@ export default function Terms() {
               </h2>
               <div className="space-y-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <p>
-                  Under no circumstances shall Zonal Edge, Viknesh, or Zonal Edge analysts be liable for any trading losses, loss of profits, slippage, market gaps, or consequential damages resulting from the use or inability to use the platform.
+                  Under no circumstances shall Zonal Edge, or Zonal Edge analysts be liable for any trading losses, loss of profits, slippage, market gaps, or consequential damages resulting from the use or inability to use the platform.
                 </p>
               </div>
             </section>
@@ -369,8 +369,8 @@ export default function Terms() {
                 <p>For inquiries, support, or legal questions regarding these Terms, please reach out to:</p>
                 <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] space-y-1.5">
                   <p className="font-bold text-white">Zonal Edge</p>
-                  <p className="text-[var(--text-muted)]">Proprietor / Legal Name: Viknesh</p>
-                  <p className="text-[var(--text-muted)]">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+                  {/* <p className="text-[var(--text-muted)]">Proprietor / Legal Name: Viknesh</p> */}
+                  {/* <p className="text-[var(--text-muted)]">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
                   <p className="text-[var(--text-muted)]">Business Email: support@zonaledge.com</p>
                   <p className="text-[var(--text-muted)]">Website: https://www.zonaledge.com</p>
                 </div>
@@ -385,7 +385,7 @@ export default function Terms() {
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-left">
             <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
             <Link to="/terms" className="hover:text-white transition-colors text-white font-semibold">Terms & Conditions</Link>

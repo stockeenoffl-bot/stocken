@@ -101,7 +101,7 @@ export default function RefundPolicy() {
             “All purchases and subscription payments made on Zonal Edge are final and non-refundable. Once a purchase is completed, no refunds will be issued. Users are advised to review the subscription plan and service details carefully before making a payment.”
           </blockquote>
           <p className="text-xs text-rose-200/90 leading-relaxed pt-1">
-            This policy applies to all subscription tiers, including Monthly (₹499), Quarterly (₹1,299), and Annual (₹4,999) plans.
+            This policy applies to all subscription tiers, including Quarterly (₹1,499), and Annual (₹4,999) plans.
           </p>
         </div>
 
@@ -124,7 +124,7 @@ export default function RefundPolicy() {
         </div>
 
         {/* 2. Complimentary 7-Day Free Trial */}
-        <div className="p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-4">
+        {/* <div className="p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-4">
           <div className="flex items-center gap-3">
             <ShieldCheck size={20} className="text-emerald-400 shrink-0" />
             <h3 className="text-base font-bold text-[var(--text-primary)]">
@@ -144,14 +144,14 @@ export default function RefundPolicy() {
               Users are advised to thoroughly evaluate the platform during this complimentary 7-day period prior to purchasing a paid subscription.
             </p>
           </div>
-        </div>
+        </div> */}
 
         {/* 3. Pre-Payment Review Notice */}
         <div className="p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-4">
           <div className="flex items-center gap-3">
             <CheckCircle2 size={20} className="text-[var(--accent-indigo)] shrink-0" />
             <h3 className="text-base font-bold text-[var(--text-primary)]">
-              3. Review Before Payment
+              2. Review Before Payment
             </h3>
           </div>
           <div className="space-y-3 text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -172,13 +172,13 @@ export default function RefundPolicy() {
           <div className="flex items-center gap-3">
             <Building2 size={20} className="text-[var(--accent-indigo)] shrink-0" />
             <h3 className="text-base font-bold text-[var(--text-primary)]">
-              4. Business & Contact Information
+              3. Business & Contact Information
             </h3>
           </div>
           <div className="p-4 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-xs space-y-1.5">
             <p className="font-bold text-white">Zonal Edge</p>
-            <p className="text-[var(--text-muted)]">Trade Name: Zonal Edge &middot; Legal Name: Viknesh</p>
-            <p className="text-[var(--text-muted)]">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[var(--text-muted)]">Trade Name: Zonal Edge &middot; Legal Name: Viknesh</p> */}
+            {/* <p className="text-[var(--text-muted)]">Registered Address: 4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
             <p className="text-[var(--text-muted)]">Official Email: support@zonaledge.com</p>
             <p className="text-[var(--text-muted)]">Website: https://www.zonaledge.com</p>
           </div>
@@ -190,7 +190,7 @@ export default function RefundPolicy() {
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-left">
             <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p>
+            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
             <Link to="/terms" className="hover:text-white transition-colors">Terms & Conditions</Link>
