@@ -16,47 +16,11 @@ export interface SubscriptionPlan {
 
 export const COMPLIANCE_PLANS: SubscriptionPlan[] = [
   {
-    id: 'plan_trial_7d',
-    name: 'Free Trial – 7 Days',
-    slug: 'free-trial',
-    description: 'Complimentary 7-day access to test market structure analytics. No credit card required.',
-    price: 0,
-    currency: 'INR',
-    billing_interval: '7 days',
-    features: [
-      'Access to 1 analysis/zone per day',
-      'End-of-day (EOD) full market analysis',
-      'Basic Nifty & Sensex structure',
-      '7 days full trial period',
-    ],
-    active: true,
-    sort_order: 1,
-  },
-  {
-    id: 'plan_monthly_499',
-    name: 'Monthly Subscription',
-    slug: 'monthly',
-    description: 'Comprehensive intraday market analysis, real-time zones & Open Interest intelligence.',
-    price: 499,
-    currency: 'INR',
-    billing_interval: '1 month',
-    features: [
-      'Multiple market zones',
-      'Liquidation levels',
-      'Invalidation levels',
-      'Detailed market analysis',
-      'Open Interest (OI) data',
-      'Real-time Alice Blue candle sync',
-    ],
-    active: true,
-    sort_order: 2,
-  },
-  {
-    id: 'plan_quarterly_1299',
+    id: 'plan_quarterly_1499',
     name: 'Quarterly Subscription',
     slug: 'quarterly',
     description: '3 months of uninterrupted market structure analysis with priority level updates.',
-    price: 1299,
+    price: 1499,
     currency: 'INR',
     billing_interval: '3 months',
     features: [
@@ -65,10 +29,10 @@ export const COMPLIANCE_PLANS: SubscriptionPlan[] = [
       'Invalidation levels',
       'Detailed market analysis',
       'Open Interest (OI) data',
-      'Save over 13% compared to monthly',
+      '3 continuous months of full access',
     ],
     active: true,
-    sort_order: 3,
+    sort_order: 1,
   },
   {
     id: 'plan_annual_4999',
@@ -84,17 +48,21 @@ export const COMPLIANCE_PLANS: SubscriptionPlan[] = [
       'Invalidation levels',
       'Detailed market analysis',
       'Open Interest (OI) data',
-      'Maximum value: Save ₹989 annually',
+      '12 continuous months of maximum-value access',
     ],
     active: true,
-    sort_order: 4,
+    sort_order: 2,
   },
 ]
 
+/** Only these plan slugs are offered (kept in sync with the public Terms page). */
+export const SANCTIONED_PLAN_SLUGS = ['quarterly', 'annual']
+
 export const MS_DAY = 24 * 60 * 60 * 1000
 
-/** How a subscriber's subscription currently stands (computed from dates, not just DB status). */
-export type EffectiveStatus = 'active' | 'trialing' | 'cancelling' | 'expired' | 'cancelled'
+/** How a subscriber's subscription currently stands (computed from dates, not just DB status).
+ *  'none' = the user has never been granted any plan. */
+export type EffectiveStatus = 'active' | 'trialing' | 'cancelling' | 'expired' | 'cancelled' | 'none'
 
 export interface MySubscription {
   id: string
@@ -113,6 +81,7 @@ export interface MySubscription {
   cancel_at_period_end: boolean
   is_implicit_trial: boolean
   is_paid: boolean
+  has_no_plan: boolean
   notes: string | null
 }
 
@@ -136,15 +105,15 @@ export interface AdminSubscriber {
     days_remaining: number
     notes: string | null
   } | null
-  /** Sign-up based implicit trial (only used when there is no subscription row). */
-  implicit_trial_end: string
 }
 
 /** Manual payment info shown to subscribers (no gateway - the team collects payment
- *  directly and shares their own UPI / bank details with each payer; the admin
+ *  directly via WhatsApp, shares their own UPI / bank details there, and the admin
  *  then activates the plan manually after verifying the money arrived). */
 export const MANUAL_PAYMENT = {
   contactEmail: 'support@zonaledge.com',
+  whatsappUrl: 'https://wa.me/916383606125',
+  whatsappLabel: 'Chat with us on WhatsApp',
 }
 
 /** Exact period length for each plan slug. */
@@ -185,10 +154,6 @@ export function computeEffectiveStatus(sub: {
   }
   if (sub.status === 'cancelled') return 'cancelled'
   return 'expired'
-}
-
-function implicitTrialEnd(userCreatedAt: string): string {
-  return new Date(new Date(userCreatedAt).getTime() + 7 * MS_DAY).toISOString()
 }
 
 async function getAdminId(): Promise<string | null> {
@@ -299,9 +264,10 @@ export const subscriptionService = {
         .from('subscription_plans')
         .select('*')
         .eq('active', true)
+        .in('slug', SANCTIONED_PLAN_SLUGS)
         .order('sort_order', { ascending: true })
 
-      if (!error && data && data.length >= 4) {
+      if (!error && data && data.length > 0) {
         return data as SubscriptionPlan[]
       }
       // Return standard compliance products
@@ -354,11 +320,12 @@ export const subscriptionService = {
           currency: plan.currency || 'INR',
           billing_interval: plan.billing_interval || '',
           current_period_start: row.current_period_start || user.created_at,
-          current_period_end: row.current_period_end || implicitTrialEnd(user.created_at),
+          current_period_end: row.current_period_end || user.created_at,
           days_remaining: row.current_period_end ? daysUntil(row.current_period_end) : 0,
           cancel_at_period_end: Boolean(row.cancel_at_period_end),
           is_implicit_trial: false,
           is_paid: Number(plan.price ?? 0) > 0,
+          has_no_plan: false,
           notes: row.notes ?? null,
         }
       }
@@ -366,28 +333,26 @@ export const subscriptionService = {
       console.warn('Subscription fetch fallback:', e)
     }
 
-    // No subscription row yet: 7-day free trial based on sign-up date
-    const userCreatedAt = user.created_at ? new Date(user.created_at) : new Date()
-    const trialEnd = implicitTrialEnd(userCreatedAt.toISOString())
-    const isExpired = Date.now() > new Date(trialEnd).getTime()
-
+    // No subscription has ever been granted - the user needs to contact the
+    // team (WhatsApp) and pay manually; an admin then activates their plan.
     return {
-      id: `sub_trial_${user.id.slice(0, 8)}`,
+      id: `sub_none_${user.id.slice(0, 8)}`,
       user_id: user.id,
-      status: isExpired ? 'expired' : 'trialing',
-      effective_status: isExpired ? 'expired' : 'trialing',
+      status: 'none',
+      effective_status: 'none',
       plan_id: null,
-      plan_name: 'Free Trial – 7 Days',
-      plan_slug: 'free-trial',
+      plan_name: 'No Active Plan',
+      plan_slug: '',
       price: 0,
       currency: 'INR',
-      billing_interval: '7 days',
-      current_period_start: userCreatedAt.toISOString(),
-      current_period_end: trialEnd,
-      days_remaining: daysUntil(trialEnd),
+      billing_interval: '',
+      current_period_start: user.created_at || new Date().toISOString(),
+      current_period_end: user.created_at || new Date().toISOString(),
+      days_remaining: 0,
       cancel_at_period_end: false,
-      is_implicit_trial: true,
+      is_implicit_trial: false,
       is_paid: false,
+      has_no_plan: true,
       notes: null,
     }
   },
@@ -434,20 +399,6 @@ export const subscriptionService = {
     } catch {
       return []
     }
-  },
-
-  /** Safe self-cancellation via RPC (subscriber can only set the cancel flags). */
-  async cancelSubscription(subscriptionId: string) {
-    const { data, error } = await supabase.rpc('cancel_my_subscription', { sub_id: subscriptionId })
-    if (error) {
-      throw new Error(
-        'Self-cancellation is not available yet. Please contact support@zonaledge.com to cancel.'
-      )
-    }
-    if (data === false) {
-      throw new Error('Could not cancel this subscription. Please contact support.')
-    }
-    return true
   },
 
   // ---------------------------------------------------------------------------
@@ -518,7 +469,6 @@ export const subscriptionService = {
               notes: row.notes ?? null,
             }
           : null,
-        implicit_trial_end: implicitTrialEnd(p.created_at),
       } as AdminSubscriber
     })
   },

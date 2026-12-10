@@ -29,10 +29,8 @@ interface RealUser {
 }
 
 const PLAN_OPTIONS = [
-  { slug: 'free-trial', label: 'Free Trial (7 Days - ₹0)' },
-  { slug: 'monthly', label: 'Monthly (₹499)' },
-  { slug: 'quarterly', label: 'Quarterly (₹1,299)' },
-  { slug: 'annual', label: 'Annual (₹4,999)' },
+  { slug: 'quarterly', label: 'Quarterly (₹1,499 / 3 months)' },
+  { slug: 'annual', label: 'Annual (₹4,999 / 12 months)' },
 ]
 
 const fmtDay = (iso?: string | null) =>
@@ -66,7 +64,7 @@ export default function Users() {
     fullName: '',
     email: '',
     role: 'user',
-    plan: 'free-trial',
+    plan: 'quarterly',
   })
 
   useEffect(() => {
@@ -78,9 +76,7 @@ export default function Users() {
       setLoading(true)
       const data = await subscriptionService.getAllSubscribers()
       const formatted: RealUser[] = data.map((u) => {
-        const implicitTrialRunning = new Date(u.implicit_trial_end) > new Date()
-        const eff: EffectiveStatus =
-          u.subscription?.effective_status ?? (implicitTrialRunning ? 'trialing' : 'expired')
+        const eff: EffectiveStatus = u.subscription?.effective_status ?? 'none'
         return {
           id: u.user_id,
           full_name: u.full_name,
@@ -88,10 +84,10 @@ export default function Users() {
           role: u.role,
           status: u.status,
           created_at: fmtDay(u.created_at),
-          plan: u.subscription?.plan_name || 'Free Trial',
-          plan_slug: u.subscription?.plan_slug || 'free-trial',
+          plan: u.subscription?.plan_name || 'No Plan',
+          plan_slug: u.subscription?.plan_slug || 'none',
           plan_status: eff,
-          plan_expires: u.subscription?.current_period_end || u.implicit_trial_end,
+          plan_expires: u.subscription?.current_period_end || '',
           plan_days: u.subscription?.days_remaining ?? 0,
         }
       })
@@ -163,17 +159,17 @@ export default function Users() {
         role: newUser.role,
         status: 'active',
         created_at: fmtDay(new Date().toISOString()),
-        plan: canViewSubscriptions ? newUser.plan : 'Free Trial',
-        plan_slug: canViewSubscriptions ? newUser.plan : 'free-trial',
-        plan_status: 'trialing',
-        plan_expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        plan_days: 7,
+        plan: canViewSubscriptions ? PLAN_OPTIONS.find((p) => p.slug === newUser.plan)?.label || 'No Plan' : 'No Plan',
+        plan_slug: canViewSubscriptions ? newUser.plan : 'none',
+        plan_status: 'none',
+        plan_expires: '',
+        plan_days: 0,
       }
 
       setUsers((prev) => [createdUserObj, ...prev])
       toast.success(`Member ${newUser.fullName} registered as ${newUser.role}!`)
       setShowAddModal(false)
-      setNewUser({ fullName: '', email: '', role: 'user', plan: 'free-trial' })
+      setNewUser({ fullName: '', email: '', role: 'user', plan: 'quarterly' })
     } catch (err) {
       toast.error('Failed to create user: ' + errMsg(err))
     } finally {
@@ -195,7 +191,7 @@ export default function Users() {
   const suspendedCount = users.filter((u) => u.status !== 'active').length
   const editorCount = users.filter((u) => u.role === 'editor' || u.role === 'analyst').length
   const proCount = users.filter(
-    (u) => ['monthly', 'quarterly', 'annual'].includes(u.plan_slug) && u.plan_status === 'active'
+    (u) => ['quarterly', 'annual'].includes(u.plan_slug) && u.plan_status === 'active'
   ).length
 
   const subTabs = [
@@ -401,7 +397,9 @@ export default function Users() {
                                 className="px-2 py-0.5 rounded text-[10px] font-bold bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
                               >
                                 {!PLAN_OPTIONS.some((p) => p.slug === user.plan_slug) && (
-                                  <option value={user.plan_slug}>{user.plan} (legacy)</option>
+                                  <option value={user.plan_slug}>
+                                    {user.plan_slug === 'none' ? 'No plan yet — assign below' : `${user.plan} (legacy)`}
+                                  </option>
                                 )}
                                 {PLAN_OPTIONS.map((p) => (
                                   <option key={p.slug} value={p.slug}>
@@ -512,8 +510,8 @@ export default function Users() {
               <div className="pb-3 border-b border-[var(--border-subtle)]">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">Subscription Plan Assignment</h3>
                 <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                  Manually grant Free Trial (7 days), Monthly (1 month), Quarterly (3 months) or Annual (12 months) access —
-                  use this after receiving a subscriber's payment offline.
+                  Manually grant Quarterly (3 months) or Annual (12 months) access — use this after receiving a
+                  subscriber's payment offline.
                 </p>
               </div>
 
@@ -544,7 +542,9 @@ export default function Users() {
                         className="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none"
                       >
                         {!PLAN_OPTIONS.some((p) => p.slug === user.plan_slug) && (
-                          <option value={user.plan_slug}>{user.plan} (legacy)</option>
+                          <option value={user.plan_slug}>
+                            {user.plan_slug === 'none' ? 'No plan yet — assign below' : `${user.plan} (legacy)`}
+                          </option>
                         )}
                         {PLAN_OPTIONS.map((p) => (
                           <option key={p.slug} value={p.slug}>

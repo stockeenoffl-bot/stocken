@@ -62,6 +62,8 @@ function statusChip(status: EffectiveStatus) {
       return { label: 'CANCELLING', cls: 'bg-amber-500/10 text-amber-400 border border-amber-500/30' }
     case 'cancelled':
       return { label: 'CANCELLED', cls: 'bg-rose-500/10 text-rose-400 border border-rose-500/30' }
+    case 'none':
+      return { label: 'NO ACTIVE PLAN', cls: 'bg-slate-500/10 text-slate-400 border border-slate-500/30' }
     default:
       return { label: 'EXPIRED', cls: 'bg-rose-500/10 text-rose-400 border border-rose-500/30' }
   }
@@ -77,8 +79,6 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const [mySubscription, setMySubscription] = useState<MySubscription | null>(null)
   const [loadingSub, setLoadingSub] = useState(true)
   const [myRequests, setMyRequests] = useState<PaymentRow[]>([])
-  const [showCancelModal, setShowCancelModal] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
 
   // "I have paid" request modal
   const [requestPlan, setRequestPlan] = useState<SubscriptionPlan | null>(null)
@@ -96,7 +96,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const [grant, setGrant] = useState({
     userId: '',
     userName: '',
-    planSlug: 'monthly',
+    planSlug: 'quarterly',
     startMode: 'today' as 'today' | 'extend',
     amount: '499',
     method: 'UPI',
@@ -231,29 +231,6 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
     }
   }
 
-  const handleCancelSubscription = async () => {
-    if (!mySubscription) return
-    // The sign-up trial has no DB row - it simply runs out, nothing to cancel.
-    if (mySubscription.is_implicit_trial) {
-      toast.info(
-        'Your 7-day free trial runs for the full period and ends automatically — there is nothing to cancel and you will never be charged.'
-      )
-      setShowCancelModal(false)
-      return
-    }
-    setCancelling(true)
-    try {
-      await subscriptionService.cancelSubscription(mySubscription.id)
-      toast.success('Cancellation recorded. Access remains active until the period end.')
-      setShowCancelModal(false)
-      await loadClientData()
-    } catch (err) {
-      toast.error('Failed to cancel subscription: ' + errMsg(err))
-    } finally {
-      setCancelling(false)
-    }
-  }
-
   // ---------------------------------------------------------------- ADMIN HANDLERS
   const planPrice = (slug: string) => plans.find((p) => p.slug === slug)?.price ?? 0
 
@@ -263,9 +240,9 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
       setGrant({
         userId: request.user_id,
         userName: request.profiles?.full_name || request.profiles?.email || 'Subscriber',
-        planSlug: request.metadata?.plan_slug || 'monthly',
+        planSlug: request.metadata?.plan_slug || 'quarterly',
         startMode: 'today',
-        amount: String(request.amount ?? planPrice(request.metadata?.plan_slug || 'monthly')),
+        amount: String(request.amount ?? planPrice(request.metadata?.plan_slug || 'quarterly')),
         method: request.metadata?.method || 'UPI',
         reference: request.metadata?.reference || '',
         notes: `Confirmed request ${request.id.slice(0, 8)}`,
@@ -273,8 +250,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
       })
     } else if (user) {
       const curSlug = user.subscription?.plan_slug || 'free-trial'
-      // Default to the current paid plan; unknown/legacy slugs fall back to monthly
-      const initialSlug = ['monthly', 'quarterly', 'annual'].includes(curSlug) ? curSlug : 'monthly'
+      // Default to the current paid plan; unknown/legacy slugs fall back to quarterly
+      const initialSlug = ['quarterly', 'annual'].includes(curSlug) ? curSlug : 'quarterly'
       setGrant({
         userId: user.user_id,
         userName: user.full_name || user.email,
@@ -290,9 +267,9 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
       setGrant({
         userId: '',
         userName: '',
-        planSlug: 'monthly',
+        planSlug: 'quarterly',
         startMode: 'today',
-        amount: String(planPrice('monthly')),
+        amount: String(planPrice('quarterly')),
         method: 'UPI',
         reference: '',
         notes: '',
@@ -417,24 +394,16 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   // ============================================================================
   if (isClient) {
     const eff = mySubscription?.effective_status
-    const chip = mySubscription ? statusChip(eff!) : statusChip('trialing')
+    const chip = mySubscription ? statusChip(eff!) : statusChip('none')
     const isActive = activeLike(eff)
-    const isCancelled = eff === 'cancelled' || eff === 'cancelling'
-    const planName = mySubscription?.plan_name || 'Free Trial – 7 Days'
+    const planName = mySubscription?.plan_name || 'No Active Plan'
 
     const startDate = mySubscription?.current_period_start
     const endDate = mySubscription?.current_period_end
     const daysLeft = mySubscription?.days_remaining ?? 0
 
     // Progress across the plan's full length
-    const periodDays =
-      mySubscription?.plan_slug === 'annual'
-        ? 365
-        : mySubscription?.plan_slug === 'quarterly'
-        ? 90
-        : mySubscription?.plan_slug === 'monthly'
-        ? 30
-        : 7
+    const periodDays = mySubscription?.plan_slug === 'annual' ? 365 : 90
     const progress = mySubscription && isActive ? Math.min(100, (daysLeft / periodDays) * 100) : 0
 
     return (
@@ -472,7 +441,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   </div>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
                     Account Email: <strong className="text-[var(--text-secondary)]">{profile?.email}</strong>
-                    {mySubscription && !mySubscription.is_implicit_trial && (
+                    {mySubscription && !mySubscription.has_no_plan && (
                       <span className="block mt-0.5 text-[10px]">
                         Activated manually by the Zonal Edge team after payment verification.
                       </span>
@@ -480,13 +449,16 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   </p>
                 </div>
 
-                {isActive && !isCancelled && (
-                  <button
-                    onClick={() => setShowCancelModal(true)}
-                    className="px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs font-semibold hover:bg-rose-500/20 transition-all self-start sm:self-auto"
+                {eff === 'none' && (
+                  <a
+                    href={MANUAL_PAYMENT.whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 text-white text-xs font-bold hover:bg-emerald-600 transition-all self-start sm:self-auto flex items-center gap-1.5 shadow-md"
                   >
-                    Cancel Subscription
-                  </button>
+                    <Send size={13} />
+                    Subscribe via WhatsApp
+                  </a>
                 )}
               </div>
 
@@ -495,7 +467,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <span className="text-[10px] text-[var(--text-muted)] font-semibold uppercase block">Start Date</span>
                   <div className="flex items-center gap-1.5 mt-1 text-xs font-mono font-bold text-[var(--text-primary)]">
                     <Calendar size={13} className="text-indigo-400" />
-                    <span>{fmtDate(startDate)}</span>
+                    <span>{eff === 'none' ? '—' : fmtDate(startDate)}</span>
                   </div>
                 </div>
 
@@ -503,7 +475,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <span className="text-[10px] text-[var(--text-muted)] font-semibold uppercase block">Expiry / End Date</span>
                   <div className="flex items-center gap-1.5 mt-1 text-xs font-mono font-bold text-[var(--text-primary)]">
                     <Clock size={13} className="text-amber-400" />
-                    <span>{fmtDate(endDate)}</span>
+                    <span>{eff === 'none' ? '—' : fmtDate(endDate)}</span>
                   </div>
                 </div>
 
@@ -511,12 +483,20 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <span className="text-[10px] text-[var(--text-muted)] font-semibold uppercase block">Days Remaining</span>
                   <div
                     className={`flex items-center gap-1.5 mt-1 text-xs font-mono font-bold ${
-                      !isActive ? 'text-rose-400' : daysLeft <= 3 ? 'text-amber-400' : 'text-emerald-400'
+                      eff === 'none'
+                        ? 'text-[var(--text-muted)]'
+                        : !isActive
+                        ? 'text-rose-400'
+                        : daysLeft <= 3
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
                     }`}
                   >
                     <Hourglass size={13} />
                     <span>
-                      {isActive
+                      {eff === 'none'
+                        ? 'No active plan'
+                        : isActive
                         ? `${daysLeft} day${daysLeft === 1 ? '' : 's'}`
                         : eff === 'cancelled'
                         ? 'Ended'
@@ -542,6 +522,19 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                         progress < 25 ? 'bg-gradient-to-r from-amber-500 to-orange-500' : 'bg-gradient-to-r from-emerald-500 to-teal-500'
                       }`}
                     />
+                  </div>
+                </div>
+              )}
+
+              {/* No plan yet - invite to subscribe via WhatsApp */}
+              {eff === 'none' && (
+                <div className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-xs text-indigo-200 leading-relaxed flex items-start gap-3">
+                  <HandCoins size={16} className="text-indigo-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="text-white block font-semibold mb-0.5">No active plan yet</strong>
+                    You don't have an active subscription. Chat with our team on WhatsApp to purchase the Quarterly
+                    (₹1,499 / 3 months) or Annual (₹4,999 / 12 months) plan — payment is collected manually and your
+                    plan is activated by our team after verification.
                   </div>
                 </div>
               )}
@@ -576,8 +569,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
             {[
               {
                 n: 1,
-                title: 'Transfer the plan fee',
-                body: 'Our team shares their UPI / bank transfer details with you directly (email or WhatsApp). Send the plan amount there.',
+                title: 'Chat with us on WhatsApp',
+                body: 'Message our team — we share the payment details with you there and you transfer the plan fee.',
               },
               {
                 n: 2,
@@ -599,13 +592,21 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               </div>
             ))}
           </div>
-          <p className="text-[10px] text-[var(--text-muted)]">
-            No online gateway is used — payments are collected manually by the Zonal Edge team and your subscription is
-            activated by an administrator after verification. Questions?{' '}
-            <a href={`mailto:${MANUAL_PAYMENT.contactEmail}`} className="text-[var(--accent-indigo)] hover:underline">
-              {MANUAL_PAYMENT.contactEmail}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)]">
+            <p className="text-[10px] text-[var(--text-muted)]">
+              No online gateway is used — payments are collected manually by the Zonal Edge team and your subscription
+              is activated by an administrator after verification.
+            </p>
+            <a
+              href={MANUAL_PAYMENT.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 text-white text-[10px] font-bold hover:bg-emerald-600 transition-colors shadow-md shrink-0"
+            >
+              <Send size={12} />
+              {MANUAL_PAYMENT.whatsappLabel}
             </a>
-          </p>
+          </div>
         </motion.div>
 
         {/* My Activation Requests */}
@@ -657,31 +658,30 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
           </motion.div>
         )}
 
-        {/* Products & Plans Grid (All 4 Plans in INR) */}
+        {/* Products & Plans Grid (Manual payment - INR) */}
         <div className="space-y-3 pt-2">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h2 className="text-lg font-bold text-[var(--text-primary)]">Available Subscription Plans</h2>
             <span className="text-xs text-[var(--text-muted)]">All prices displayed in Indian Rupees (INR)</span>
           </div>
 
-          <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {plans.map((plan) => {
               const isCurrent =
                 activeLike(mySubscription?.effective_status) && mySubscription?.plan_slug === plan.slug
-              const isTrialPlan = plan.price === 0
               return (
                 <div
                   key={plan.id}
                   className={`p-5 rounded-2xl border flex flex-col justify-between transition-all relative ${
-                    plan.slug === 'monthly'
+                    plan.slug === 'annual'
                       ? 'bg-indigo-500/10 border-indigo-500/40 shadow-lg'
                       : 'bg-[var(--bg-secondary)] border-[var(--border-subtle)]'
                   }`}
                 >
-                  {plan.slug === 'monthly' && (
+                  {plan.slug === 'annual' && (
                     <div className="absolute -top-2.5 right-4">
                       <span className="px-2.5 py-0.5 bg-gradient-to-r from-indigo-500 to-purple-500 text-white text-[9px] font-black rounded-full uppercase tracking-wider shadow">
-                        POPULAR
+                        BEST VALUE
                       </span>
                     </div>
                   )}
@@ -712,19 +712,19 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <div>
                     <button
                       onClick={() => openRequestModal(plan)}
-                      disabled={isCurrent || isTrialPlan}
+                      disabled={isCurrent}
                       className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-                        isCurrent || isTrialPlan
+                        isCurrent
                           ? 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-default'
-                          : plan.slug === 'monthly'
+                          : plan.slug === 'annual'
                           ? 'bg-[var(--accent-indigo)] text-white hover:brightness-110 shadow-md'
                           : 'bg-[var(--bg-tertiary)] text-white border border-[var(--border-subtle)] hover:border-[var(--accent-indigo)]'
                       } disabled:opacity-60`}
                     >
-                      {isCurrent ? 'Current Active Plan' : isTrialPlan ? 'Included with Sign-up' : 'I Have Paid — Request Activation'}
+                      {isCurrent ? 'Current Active Plan' : 'I Have Paid — Request Activation'}
                     </button>
                     <p className="text-[9px] text-center text-[var(--text-muted)] mt-1.5">
-                      {isTrialPlan ? 'Full 7-Day Access' : 'Pay manually · Team activates'}
+                      Pay manually · Team activates after verification
                     </p>
                   </div>
                 </div>
@@ -759,10 +759,10 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               <span>Cancellation Policy</span>
             </div>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed italic bg-[var(--bg-tertiary)] p-3 rounded-xl border border-[var(--border-subtle)]">
-              “Users can cancel their subscription at any time during the free trial period. Once the free trial ends and a paid subscription begins, the subscription payment is non-refundable. Users should review the applicable subscription terms before proceeding with payment.”
+              “Subscriptions are available for three or twelve months and will automatically cancel at the end of the selected subscription term. The free cancellation policy does not apply. No further action is required to cancel your subscription.”
             </p>
             <div className="text-[11px] text-[var(--text-muted)] flex justify-between items-center pt-1">
-              <span>Instant 1-click self cancellation.</span>
+              <span>Plans end automatically at term expiry.</span>
               <Link to="/cancellation-policy" className="text-[var(--accent-indigo)] hover:underline">
                 Read Cancellation Terms &rarr;
               </Link>
@@ -857,54 +857,6 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
             </div>
           )}
         </AnimatePresence>
-
-        {/* Cancellation Confirmation Modal */}
-        <AnimatePresence>
-          {showCancelModal && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="w-full max-w-md rounded-2xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] shadow-2xl space-y-4"
-              >
-                <div className="flex items-center gap-2 text-rose-400">
-                  <AlertTriangle size={20} />
-                  <h3 className="text-base font-bold text-white">Confirm Subscription Cancellation</h3>
-                </div>
-
-                <div className="text-xs text-[var(--text-secondary)] leading-relaxed space-y-2">
-                  <p>
-                    Are you sure you wish to cancel your subscription to <strong>{planName}</strong>?
-                  </p>
-                  <p className="p-3 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px]">
-                    <strong>Effective Timing:</strong> Once cancelled, your analytical access will remain valid until{' '}
-                    <strong>{fmtDate(endDate)}</strong>, and you will not be billed thereafter.
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowCancelModal(false)}
-                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white"
-                  >
-                    Keep Subscription
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCancelSubscription}
-                    disabled={cancelling}
-                    className="px-4 py-2 rounded-lg text-xs font-bold bg-rose-500 text-white hover:bg-rose-600 flex items-center gap-1.5"
-                  >
-                    {cancelling ? <Loader2 size={13} className="animate-spin" /> : null}
-                    <span>{cancelling ? 'Cancelling...' : 'Confirm Cancellation'}</span>
-                  </button>
-                </div>
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>
       </motion.div>
     )
   }
@@ -917,9 +869,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const paidActiveCount = subscribers.filter(
     (s) => s.subscription && s.subscription.effective_status === 'active'
   ).length
-  const trialsCount = subscribers.filter(
-    (s) => s.subscription?.effective_status === 'trialing' || (!s.subscription && new Date(s.implicit_trial_end) > new Date())
-  ).length
+  const trialsCount = subscribers.filter((s) => !s.subscription).length
   const expiringSoon = subscribers.filter(
     (s) =>
       s.subscription &&
@@ -968,7 +918,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
           <h4 className="text-xl font-mono font-bold text-emerald-400 mt-0.5">{paidActiveCount}</h4>
         </div>
         <div className="p-3.5 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)]">
-          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">On Trial</span>
+          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Without Plan</span>
           <h4 className="text-xl font-mono font-bold text-[var(--accent-indigo)] mt-0.5">{trialsCount}</h4>
         </div>
         <div className="p-3.5 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)]">
@@ -1051,12 +1001,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                       {subscribers.length > 0 ? (
                         subscribers.map((s) => {
                           const sub = s.subscription
-                          // Users with no subscription row yet live on the sign-up trial
-                          const eff: EffectiveStatus = sub
-                            ? sub.effective_status
-                            : new Date(s.implicit_trial_end) > new Date()
-                            ? 'trialing'
-                            : 'expired'
+                          // Users with no subscription row have never been granted a plan
+                          const eff: EffectiveStatus = sub ? sub.effective_status : 'none'
                           const chip = statusChip(eff)
                           const isRunning = activeLike(eff)
                           return (
@@ -1070,7 +1016,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                               </td>
                               <td className="p-3">
                                 <div className="font-semibold text-[var(--text-primary)]">
-                                  {sub ? sub.plan_name : 'Free Trial (sign-up)'}
+                                  {sub ? sub.plan_name : '—'}
                                 </div>
                                 {sub && Number(sub.price) > 0 && (
                                   <div className="font-mono text-[10px] text-[var(--text-muted)]">
@@ -1085,7 +1031,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                               </td>
                               <td className="p-3">
                                 <div className="font-mono text-[11px] text-[var(--text-primary)]">
-                                  {fmtDate(sub?.current_period_end || s.implicit_trial_end)}
+                                  {sub ? fmtDate(sub.current_period_end) : '—'}
                                 </div>
                                 {sub && (
                                   <div

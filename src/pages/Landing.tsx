@@ -143,11 +143,11 @@ export default function Landing() {
                 Get Today's Analysis <ArrowRight size={14} />
               </button>
               <button
-                onClick={() => navigate('/dashboard')}
+                onClick={() => navigate('/register')}
                 className="px-5 py-2.5 rounded-md border text-sm font-medium transition-all duration-200 hover:bg-[var(--bg-tertiary)]"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
               >
-                Start 7-Day Free Trial
+                Create Free Account
               </button>
             </div>
             <div className="flex items-center gap-5">
@@ -786,13 +786,15 @@ export default function Landing() {
               Join traders who trade with clarity and consistency every day.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3">
-              <button
-                onClick={() => navigate('/register')}
+              <a
+                href="https://wa.me/916383606125"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all duration-200 hover:brightness-110 shadow-lg"
                 style={{ backgroundColor: 'var(--accent-indigo)', color: '#fff' }}
               >
-                Start 7-Day Free Trial (₹0) <ArrowRight size={14} />
-              </button>
+                Subscribe via WhatsApp <ArrowRight size={14} />
+              </a>
               <Link
                 to="/about"
                 className="px-6 py-2.5 rounded-xl border text-sm font-medium transition-all duration-200 hover:bg-[var(--bg-tertiary)]"

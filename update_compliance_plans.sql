@@ -1,7 +1,12 @@
 -- Zonal Edge Compliance & Subscription Plans Update
 -- Run this script in the Supabase SQL Editor (https://supabase.com/dashboard/project/_/sql)
+--
+-- Current offering (manual payments - no gateway):
+--   Quarterly  ₹1,499 / 3 months
+--   Annual     ₹4,999 / 12 months
+-- The Free Trial and Monthly plans are no longer offered and get deactivated.
 
--- 1. Ensure user_role enum includes 'editor' and 'analyst'
+-- 1. Ensure user_role enum includes 'editor', 'analyst' and 'super_admin'
 DO $$ BEGIN
     ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'editor';
 EXCEPTION
@@ -20,12 +25,12 @@ EXCEPTION
     WHEN duplicate_object THEN null;
 END $$;
 
--- 2. Deactivate previous non-compliant plans if any
+-- 2. Deactivate every plan that is no longer sold (Free Trial, Monthly, legacy Free/Pro/VIP)
 UPDATE public.subscription_plans
 SET active = FALSE
-WHERE slug NOT IN ('free-trial', 'monthly', 'quarterly', 'annual');
+WHERE slug NOT IN ('quarterly', 'annual');
 
--- 3. Upsert the 4 Compliance Products (in INR)
+-- 3. Upsert the 2 active products (in INR)
 INSERT INTO public.subscription_plans (
   name,
   slug,
@@ -39,37 +44,15 @@ INSERT INTO public.subscription_plans (
 )
 VALUES
   (
-    'Free Trial – 7 Days',
-    'free-trial',
-    'Complimentary 7-day access to test market structure analytics. No credit card required.',
-    0,
-    'INR',
-    '7 days',
-    '["Access to 1 analysis/zone per day", "End-of-day (EOD) full market analysis", "Basic Nifty & Sensex structure", "7 days full trial period"]'::jsonb,
-    TRUE,
-    1
-  ),
-  (
-    'Monthly Subscription',
-    'monthly',
-    'Comprehensive intraday market analysis, real-time zones & Open Interest intelligence.',
-    499,
-    'INR',
-    '1 month',
-    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "Real-time Alice Blue candle sync"]'::jsonb,
-    TRUE,
-    2
-  ),
-  (
     'Quarterly Subscription',
     'quarterly',
     '3 months of uninterrupted market structure analysis with priority level updates.',
-    1299,
+    1499,
     'INR',
     '3 months',
-    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "Save over 13% compared to monthly"]'::jsonb,
+    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "3 continuous months of full access"]'::jsonb,
     TRUE,
-    3
+    1
   ),
   (
     'Annual Subscription',
@@ -78,9 +61,9 @@ VALUES
     4999,
     'INR',
     '12 months',
-    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "Maximum value: Save ₹989 annually"]'::jsonb,
+    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "12 continuous months of maximum-value access"]'::jsonb,
     TRUE,
-    4
+    2
   )
 ON CONFLICT (slug) DO UPDATE SET
   name = EXCLUDED.name,
@@ -91,4 +74,3 @@ ON CONFLICT (slug) DO UPDATE SET
   features = EXCLUDED.features,
   active = EXCLUDED.active,
   sort_order = EXCLUDED.sort_order;
-

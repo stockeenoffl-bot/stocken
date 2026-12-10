@@ -1,4 +1,4 @@
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   ArrowLeft,
@@ -15,8 +15,6 @@ import {
 } from 'lucide-react'
 
 export default function AboutUs() {
-  const navigate = useNavigate()
-
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
       {/* Top Navigation Bar */}
@@ -184,15 +182,17 @@ export default function AboutUs() {
             Ready to trade with clarity?
           </h2>
           <p className="text-xs sm:text-sm text-[var(--text-muted)] max-w-lg mx-auto leading-relaxed">
-            Experience the 7-Day Free Trial (₹0) and join disciplined traders who analyze market structure objectively.
+            Join disciplined traders who analyze market structure objectively — plans start at ₹1,499 for 3 months.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              onClick={() => navigate('/register')}
+            <a
+              href="https://wa.me/916383606125"
+              target="_blank"
+              rel="noopener noreferrer"
               className="px-6 py-2.5 rounded-lg bg-[var(--accent-indigo)] text-white text-xs font-semibold hover:brightness-110 transition-all shadow-md"
             >
-              Start 7-Day Free Trial (₹0)
-            </button>
+              Subscribe via WhatsApp
+            </a>
             <Link
               to="/contact"
               className="px-6 py-2.5 rounded-lg border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"

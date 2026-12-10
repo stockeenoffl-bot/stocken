@@ -306,11 +306,11 @@ INSERT INTO public.markets (symbol, name, exchange) VALUES
 ('SENSEX', 'BSE SENSEX', 'BSE')
 ON CONFLICT (symbol) DO NOTHING;
 
--- Insert default subscription plans
+-- Insert default subscription plans (manual payments - no gateway:
+-- only Quarterly and Annual are offered)
 INSERT INTO public.subscription_plans (name, slug, description, price, features, sort_order) VALUES
-('Free', 'free', 'Basic market insights', 0, '["Basic Outlook", "Limited Analysis"]', 1),
-('Pro', 'pro', 'Advanced market analysis and OI data', 1499, '["Premium Analysis", "OI Data", "Priority Alerts"]', 2),
-('VIP', 'vip', 'Full access and personal support', 4999, '["All Pro Features", "VIP Education", "1-on-1 Support"]', 3)
+('Quarterly Subscription', 'quarterly', '3 months of uninterrupted market structure analysis with priority level updates.', 1499, '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "3 continuous months of full access"]', 1),
+('Annual Subscription', 'annual', 'Full year of deep algorithmic market structure analysis and institutional orderflow.', 4999, '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "12 continuous months of maximum-value access"]', 2)
 ON CONFLICT (slug) DO NOTHING;
 
 -- ENABLE RLS ON ALL TABLES

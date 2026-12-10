@@ -128,7 +128,9 @@ export default function Home() {
             {mySubscription && (
               <span
                 className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wide ${
-                  mySubscription.effective_status === 'active'
+                  mySubscription.has_no_plan
+                    ? 'bg-slate-500/20 text-slate-300'
+                    : mySubscription.effective_status === 'active'
                     ? mySubscription.days_remaining <= 7
                       ? 'bg-amber-500/20 text-amber-300'
                       : 'bg-emerald-500/20 text-emerald-300'
@@ -137,9 +139,11 @@ export default function Home() {
                     : 'bg-rose-500/20 text-rose-300'
                 }`}
               >
-                {(mySubscription.effective_status === 'active' ||
-                  mySubscription.effective_status === 'trialing' ||
-                  mySubscription.effective_status === 'cancelling')
+                {mySubscription.has_no_plan
+                  ? 'no plan'
+                  : (mySubscription.effective_status === 'active' ||
+                      mySubscription.effective_status === 'trialing' ||
+                      mySubscription.effective_status === 'cancelling')
                   ? mySubscription.days_remaining > 0
                     ? `${mySubscription.days_remaining}d left`
                     : 'expiring'

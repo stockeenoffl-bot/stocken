@@ -129,6 +129,45 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
+-- 5) Current plan lineup (manual payments - no gateway) ---------------------------
+-- Only Quarterly (₹1,499 / 3 months) and Annual (₹4,999 / 12 months) are sold.
+-- The Free Trial and Monthly plans are deactivated; old subscription rows keep
+-- their history and simply expire naturally.
+UPDATE public.subscription_plans
+SET active = FALSE
+WHERE slug NOT IN ('quarterly', 'annual');
+
+INSERT INTO public.subscription_plans (
+  name, slug, description, price, currency, billing_interval, features, active, sort_order
+)
+VALUES
+  (
+    'Quarterly Subscription',
+    'quarterly',
+    '3 months of uninterrupted market structure analysis with priority level updates.',
+    1499, 'INR', '3 months',
+    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "3 continuous months of full access"]'::jsonb,
+    TRUE, 1
+  ),
+  (
+    'Annual Subscription',
+    'annual',
+    'Full year of deep algorithmic market structure analysis and institutional orderflow.',
+    4999, 'INR', '12 months',
+    '["Multiple market zones", "Liquidation levels", "Invalidation levels", "Detailed market analysis", "Open Interest (OI) data", "12 continuous months of maximum-value access"]'::jsonb,
+    TRUE, 2
+  )
+ON CONFLICT (slug) DO UPDATE SET
+  name = EXCLUDED.name,
+  description = EXCLUDED.description,
+  price = EXCLUDED.price,
+  currency = EXCLUDED.currency,
+  billing_interval = EXCLUDED.billing_interval,
+  features = EXCLUDED.features,
+  active = EXCLUDED.active,
+  sort_order = EXCLUDED.sort_order;
+
 -- Done. After running this:
 --   * Admin -> Subscription & Billing  : grant / extend / revoke any user's plan
 --   * Subscriber -> My Subscription     : sees live status, expiry, requests activation
+--   * Plans sold                       : Quarterly ₹1,499 and Annual ₹4,999 only

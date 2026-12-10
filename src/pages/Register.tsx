@@ -435,7 +435,7 @@ export default function Register() {
                 <div className="space-y-1">
                   <p className="font-bold text-[var(--text-primary)]">3. Cancellation Policy</p>
                   <p className="p-2.5 rounded bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] italic">
-                    “Users can cancel their subscription at any time during the free trial period. Once the free trial ends and a paid subscription begins, the subscription payment is non-refundable. Users should review the applicable subscription terms before proceeding with payment.”
+                    “Subscriptions are available for three or twelve months and will automatically cancel at the end of the selected subscription term. The free cancellation policy does not apply. No further action is required to cancel your subscription.”
                   </p>
                 </div>
 
