@@ -253,14 +253,14 @@ export default function Terms() {
             <section id="billing" className="scroll-mt-24 border-t border-[var(--border-subtle)] pt-8">
               <h2 className="text-xl font-bold text-[var(--text-primary)] mb-3 flex items-center gap-2">
                 <CreditCard size={20} className="text-[var(--accent-indigo)]" />
-                5. Pricing, Billing & Payment Gateway Terms
+                5. Pricing, Billing & Payment Terms
               </h2>
               <div className="space-y-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <p>
-                  All subscription payments are denominated in Indian Rupees (INR) and processed securely through RBI-authorized, PCI-DSS compliant payment gateways.
+                  All subscription payments are denominated in Indian Rupees (INR) and collected manually by the Zonal Edge team via UPI or direct bank transfer. No online payment gateway is used on this website.
                 </p>
                 <p>
-                  Users must provide valid billing credentials. By initiating a transaction, you authorize our payment processor to charge the applicable subscription fee.
+                  After transferring the applicable subscription fee, users must submit an activation request from the “My Subscription” page. Our team verifies the received payment and manually activates the purchased plan, typically within a few hours.
                 </p>
               </div>
             </section>

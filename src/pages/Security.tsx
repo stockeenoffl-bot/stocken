@@ -338,7 +338,7 @@ export default function Security() {
                   <tbody>
                     <tr className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
                       <td className="p-3 font-semibold text-[var(--text-primary)]">Admin</td>
-                      <td className="p-3">Updated Stripe gateway webhooks target url</td>
+                      <td className="p-3">Granted Manual Annual subscription to a verified subscriber</td>
                       <td className="p-3 font-mono">Subscriptions</td>
                       <td className="p-3 font-mono">Today, 03:22 PM</td>
                     </tr>

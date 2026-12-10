@@ -5,17 +5,11 @@ import {
   ToggleLeft,
   ToggleRight,
   UserPlus,
-  Shield,
-  CheckCircle2,
-  AlertCircle,
   X,
-  Plus,
   Loader2,
-  Users as UsersIcon,
-  Crown,
-  Lock,
 } from 'lucide-react'
 import { userService } from '@/services/userService'
+import { subscriptionService, errMsg, type EffectiveStatus } from '@/services/subscriptionService'
 import { toast } from 'sonner'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
@@ -28,7 +22,23 @@ interface RealUser {
   status: string
   created_at: string
   plan: string
+  plan_slug: string
+  plan_status: EffectiveStatus
+  plan_expires: string
+  plan_days: number
 }
+
+const PLAN_OPTIONS = [
+  { slug: 'free-trial', label: 'Free Trial (7 Days - ₹0)' },
+  { slug: 'monthly', label: 'Monthly (₹499)' },
+  { slug: 'quarterly', label: 'Quarterly (₹1,299)' },
+  { slug: 'annual', label: 'Annual (₹4,999)' },
+]
+
+const fmtDay = (iso?: string | null) =>
+  iso
+    ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+    : '—'
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -56,7 +66,7 @@ export default function Users() {
     fullName: '',
     email: '',
     role: 'user',
-    plan: 'Pro',
+    plan: 'free-trial',
   })
 
   useEffect(() => {
@@ -66,27 +76,28 @@ export default function Users() {
   const loadUsers = async () => {
     try {
       setLoading(true)
-      const data = await userService.getAllUsers()
-      const formatted = data.map((u: any) => {
-        const subs = u.subscriptions || []
-        const activeSub = subs.find((s: any) => s.status === 'active')
+      const data = await subscriptionService.getAllSubscribers()
+      const formatted: RealUser[] = data.map((u) => {
+        const implicitTrialRunning = new Date(u.implicit_trial_end) > new Date()
+        const eff: EffectiveStatus =
+          u.subscription?.effective_status ?? (implicitTrialRunning ? 'trialing' : 'expired')
         return {
-          id: u.id,
-          full_name: u.full_name || 'Trader',
+          id: u.user_id,
+          full_name: u.full_name,
           email: u.email,
-          role: u.role || 'user',
-          status: u.status || 'active',
-          created_at: new Date(u.created_at).toLocaleDateString('en-GB', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric',
-          }),
-          plan: activeSub?.subscription_plans?.name || 'Free Trial',
+          role: u.role,
+          status: u.status,
+          created_at: fmtDay(u.created_at),
+          plan: u.subscription?.plan_name || 'Free Trial',
+          plan_slug: u.subscription?.plan_slug || 'free-trial',
+          plan_status: eff,
+          plan_expires: u.subscription?.current_period_end || u.implicit_trial_end,
+          plan_days: u.subscription?.days_remaining ?? 0,
         }
       })
       setUsers(formatted)
-    } catch (error: any) {
-      toast.error('Failed to load users: ' + error.message)
+    } catch (error) {
+      toast.error('Failed to load users: ' + errMsg(error))
     } finally {
       setLoading(false)
     }
@@ -98,22 +109,23 @@ export default function Users() {
       await userService.updateUserStatus(id, newStatus)
       toast.success(`User status updated to ${newStatus}`)
       setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, status: newStatus } : u)))
-    } catch (error: any) {
-      toast.error('Failed to update status: ' + error.message)
+    } catch (error) {
+      toast.error('Failed to update status: ' + errMsg(error))
     }
   }
 
-  const changeUserPlan = async (id: string, newPlan: string) => {
+  const changeUserPlan = async (id: string, newPlanSlug: string) => {
     if (!canViewSubscriptions) {
       toast.error('Only Administrators can change subscription plans.')
       return
     }
     try {
-      await userService.updateUserPlan(id, newPlan)
-      toast.success(`User plan updated to ${newPlan}`)
-      setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, plan: newPlan } : u)))
-    } catch (error: any) {
-      toast.error('Failed to update plan: ' + error.message)
+      await userService.updateUserPlan(id, newPlanSlug)
+      const planLabel = PLAN_OPTIONS.find((p) => p.slug === newPlanSlug)?.label || newPlanSlug
+      toast.success(`Subscription updated to ${planLabel}. Correct expiry applied automatically.`)
+      await loadUsers()
+    } catch (error) {
+      toast.error('Failed to update plan: ' + errMsg(error))
     }
   }
 
@@ -129,8 +141,8 @@ export default function Users() {
       if (error) throw error
       toast.success(`User role updated to ${newRole}`)
       setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, role: newRole } : u)))
-    } catch (error: any) {
-      toast.error('Failed to update role: ' + error.message)
+    } catch (error) {
+      toast.error('Failed to update role: ' + errMsg(error))
     }
   }
 
@@ -150,16 +162,20 @@ export default function Users() {
         email: newUser.email,
         role: newUser.role,
         status: 'active',
-        created_at: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        created_at: fmtDay(new Date().toISOString()),
         plan: canViewSubscriptions ? newUser.plan : 'Free Trial',
+        plan_slug: canViewSubscriptions ? newUser.plan : 'free-trial',
+        plan_status: 'trialing',
+        plan_expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        plan_days: 7,
       }
 
       setUsers((prev) => [createdUserObj, ...prev])
       toast.success(`Member ${newUser.fullName} registered as ${newUser.role}!`)
       setShowAddModal(false)
-      setNewUser({ fullName: '', email: '', role: 'user', plan: 'Free Trial' })
-    } catch (err: any) {
-      toast.error('Failed to create user: ' + err.message)
+      setNewUser({ fullName: '', email: '', role: 'user', plan: 'free-trial' })
+    } catch (err) {
+      toast.error('Failed to create user: ' + errMsg(err))
     } finally {
       setCreatingUser(false)
     }
@@ -178,7 +194,9 @@ export default function Users() {
   const activeCount = users.filter((u) => u.status === 'active').length
   const suspendedCount = users.filter((u) => u.status !== 'active').length
   const editorCount = users.filter((u) => u.role === 'editor' || u.role === 'analyst').length
-  const proCount = users.filter((u) => u.plan !== 'Free' && u.plan !== 'Free Trial').length
+  const proCount = users.filter(
+    (u) => ['monthly', 'quarterly', 'annual'].includes(u.plan_slug) && u.plan_status === 'active'
+  ).length
 
   const subTabs = [
     { id: 'search-users', label: 'User Directory' },
@@ -332,6 +350,7 @@ export default function Users() {
                       <th className="p-3">User</th>
                       <th className="p-3">Role</th>
                       {canViewSubscriptions && <th className="p-3">Plan</th>}
+                      {canViewSubscriptions && <th className="p-3">Expires</th>}
                       <th className="p-3">Status</th>
                       <th className="p-3">Joined</th>
                       <th className="p-3 text-right">Quick Action</th>
@@ -340,12 +359,15 @@ export default function Users() {
                   <tbody>
                     {loading ? (
                       <tr>
-                        <td colSpan={canViewSubscriptions ? 6 : 5} className="p-8 text-center">
+                        <td colSpan={canViewSubscriptions ? 7 : 5} className="p-8 text-center">
                           <Loader2 className="animate-spin text-[var(--accent-indigo)] mx-auto" />
                         </td>
                       </tr>
                     ) : filteredUsers.length > 0 ? (
-                      filteredUsers.map((user) => (
+                      filteredUsers.map((user) => {
+                        const planRunning =
+                          user.plan_status === 'active' || user.plan_status === 'trialing' || user.plan_status === 'cancelling'
+                        return (
                         <tr
                           key={user.id}
                           className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/50"
@@ -374,15 +396,35 @@ export default function Users() {
                           {canViewSubscriptions && (
                             <td className="p-3">
                               <select
-                                value={user.plan}
+                                value={user.plan_slug}
                                 onChange={(e) => changeUserPlan(user.id, e.target.value)}
                                 className="px-2 py-0.5 rounded text-[10px] font-bold bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
                               >
-                                <option value="Free Trial">Free Trial</option>
-                                <option value="Monthly">Monthly (₹499)</option>
-                                <option value="Quarterly">Quarterly (₹1,299)</option>
-                                <option value="Annual">Annual (₹4,999)</option>
+                                {!PLAN_OPTIONS.some((p) => p.slug === user.plan_slug) && (
+                                  <option value={user.plan_slug}>{user.plan} (legacy)</option>
+                                )}
+                                {PLAN_OPTIONS.map((p) => (
+                                  <option key={p.slug} value={p.slug}>
+                                    {p.label}
+                                  </option>
+                                ))}
                               </select>
+                            </td>
+                          )}
+                          {canViewSubscriptions && (
+                            <td className="p-3">
+                              <div className="font-mono text-[11px] text-[var(--text-primary)]">{fmtDay(user.plan_expires)}</div>
+                              <div
+                                className={`text-[9px] font-bold uppercase mt-0.5 ${
+                                  !planRunning
+                                    ? 'text-rose-400'
+                                    : user.plan_days <= 7
+                                    ? 'text-amber-400'
+                                    : 'text-emerald-400'
+                                }`}
+                              >
+                                {planRunning ? `${user.plan_days}d left · ${user.plan_status}` : user.plan_status}
+                              </div>
                             </td>
                           )}
                           <td className="p-3">
@@ -406,10 +448,11 @@ export default function Users() {
                             </button>
                           </td>
                         </tr>
-                      ))
+                        )
+                      })
                     ) : (
                       <tr>
-                        <td colSpan={canViewSubscriptions ? 6 : 5} className="p-6 text-center text-[var(--text-muted)]">
+                        <td colSpan={canViewSubscriptions ? 7 : 5} className="p-6 text-center text-[var(--text-muted)]">
                           No users found matching query.
                         </td>
                       </tr>
@@ -469,34 +512,49 @@ export default function Users() {
               <div className="pb-3 border-b border-[var(--border-subtle)]">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">Subscription Plan Assignment</h3>
                 <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                  Directly grant Free Trial, Monthly, Quarterly, or Annual plans to subscribers.
+                  Manually grant Free Trial (7 days), Monthly (1 month), Quarterly (3 months) or Annual (12 months) access —
+                  use this after receiving a subscriber's payment offline.
                 </p>
               </div>
 
               <div className="space-y-2">
-                {users.map((user) => (
-                  <div
-                    key={user.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] gap-2"
-                  >
-                    <div>
-                      <span className="text-xs font-bold text-[var(--text-primary)]">{user.full_name}</span>
-                      <span className="text-[10px] font-mono text-[var(--text-muted)] block mt-0.5">
-                        {user.email} &bull; Current: <span className="text-indigo-400 font-bold">{user.plan}</span>
-                      </span>
-                    </div>
-                    <select
-                      value={user.plan}
-                      onChange={(e) => changeUserPlan(user.id, e.target.value)}
-                      className="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none"
+                {users.map((user) => {
+                  const planRunning =
+                    user.plan_status === 'active' || user.plan_status === 'trialing' || user.plan_status === 'cancelling'
+                  return (
+                    <div
+                      key={user.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] gap-2"
                     >
-                      <option value="Free Trial">Free Trial (7 Days - ₹0)</option>
-                      <option value="Monthly">Monthly Plan (₹499)</option>
-                      <option value="Quarterly">Quarterly Plan (₹1,299)</option>
-                      <option value="Annual">Annual Plan (₹4,999)</option>
-                    </select>
-                  </div>
-                ))}
+                      <div>
+                        <span className="text-xs font-bold text-[var(--text-primary)]">{user.full_name}</span>
+                        <span className="text-[10px] font-mono text-[var(--text-muted)] block mt-0.5">
+                          {user.email} &bull; Current: <span className="text-indigo-400 font-bold">{user.plan}</span>
+                          {planRunning && (
+                            <span className="text-[var(--text-muted)]">
+                              {' '}
+                              &bull; expires {fmtDay(user.plan_expires)} ({user.plan_days}d left)
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <select
+                        value={user.plan_slug}
+                        onChange={(e) => changeUserPlan(user.id, e.target.value)}
+                        className="px-2.5 py-1 rounded text-xs font-semibold bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none"
+                      >
+                        {!PLAN_OPTIONS.some((p) => p.slug === user.plan_slug) && (
+                          <option value={user.plan_slug}>{user.plan} (legacy)</option>
+                        )}
+                        {PLAN_OPTIONS.map((p) => (
+                          <option key={p.slug} value={p.slug}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )
+                })}
               </div>
             </div>
           )}
@@ -569,10 +627,11 @@ export default function Users() {
                       onChange={(e) => setNewUser({ ...newUser, plan: e.target.value })}
                       className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
                     >
-                      <option value="Free Trial">Free Trial (7 Days)</option>
-                      <option value="Monthly">Monthly (₹499)</option>
-                      <option value="Quarterly">Quarterly (₹1,299)</option>
-                      <option value="Annual">Annual (₹4,999)</option>
+                      {PLAN_OPTIONS.map((p) => (
+                        <option key={p.slug} value={p.slug}>
+                          {p.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 )}

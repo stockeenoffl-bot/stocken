@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   TrendingUp,
@@ -18,6 +18,7 @@ import StatCard from '@/components/StatCard'
 import { useMarket } from '@/contexts/MarketContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { subscriptionService, type MySubscription } from '@/services/subscriptionService'
 import { Link } from 'react-router-dom'
 
 const containerVariants = {
@@ -32,14 +33,22 @@ const itemVariants = {
 
 export default function Home() {
   const { market } = useMarket()
-  const { profile, isSuperAdmin, isAdmin, hasEditorAccess, hasAdminAccess } = useAuth()
+  const { isSuperAdmin, isAdmin, hasEditorAccess, hasAdminAccess } = useAuth()
 
   // Everything below comes from what the admin published (database + realtime push)
   const { data: liveData, alert, justUpdated, ready } = useLiveMarket(market)
   const [dismissedAlert, setDismissedAlert] = useState<string | null>(null)
   const flashAlert = alert && alert.id !== dismissedAlert ? alert : null
 
-  const isPro = profile?.role === 'admin' || profile?.role === 'super_admin'
+  // Live subscription status (manually activated by the admin)
+  const [mySubscription, setMySubscription] = useState<MySubscription | null>(null)
+  useEffect(() => {
+    subscriptionService
+      .getMySubscription()
+      .then(setMySubscription)
+      .catch(() => {})
+  }, [])
+
   const published = Boolean(liveData.published)
 
   const effectiveBias = liveData.bias || 'neutral'
@@ -116,6 +125,27 @@ export default function Home() {
             className="px-3 py-1.5 rounded-lg bg-indigo-500/10 text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 transition-colors flex items-center gap-1.5 border border-indigo-500/20"
           >
             <span>My Plan & Validity</span>
+            {mySubscription && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wide ${
+                  mySubscription.effective_status === 'active'
+                    ? mySubscription.days_remaining <= 7
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-emerald-500/20 text-emerald-300'
+                    : mySubscription.effective_status === 'trialing'
+                    ? 'bg-indigo-500/20 text-indigo-200'
+                    : 'bg-rose-500/20 text-rose-300'
+                }`}
+              >
+                {(mySubscription.effective_status === 'active' ||
+                  mySubscription.effective_status === 'trialing' ||
+                  mySubscription.effective_status === 'cancelling')
+                  ? mySubscription.days_remaining > 0
+                    ? `${mySubscription.days_remaining}d left`
+                    : 'expiring'
+                  : 'expired'}
+              </span>
+            )}
           </Link>
         </div>
       </motion.div>

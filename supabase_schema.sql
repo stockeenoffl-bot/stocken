@@ -95,13 +95,15 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
     user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     plan_id UUID NOT NULL REFERENCES public.subscription_plans(id) ON DELETE RESTRICT,
     status subscription_status NOT NULL DEFAULT 'active',
-    provider TEXT NOT NULL DEFAULT 'razorpay',
+    provider TEXT NOT NULL DEFAULT 'manual',
     provider_customer_id TEXT,
     provider_subscription_id TEXT,
     current_period_start TIMESTAMPTZ,
     current_period_end TIMESTAMPTZ,
     cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE,
     cancelled_at TIMESTAMPTZ,
+    granted_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+    notes TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -111,13 +113,14 @@ CREATE TABLE IF NOT EXISTS public.payments (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
     subscription_id UUID REFERENCES public.subscriptions(id) ON DELETE SET NULL,
-    provider TEXT NOT NULL DEFAULT 'razorpay',
+    provider TEXT NOT NULL DEFAULT 'manual',
     provider_order_id TEXT UNIQUE,
     provider_payment_id TEXT UNIQUE,
     amount DECIMAL(10, 2) NOT NULL,
     currency TEXT NOT NULL DEFAULT 'INR',
     status payment_status NOT NULL DEFAULT 'created',
     metadata JSONB,
+    recorded_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
     paid_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -332,7 +335,18 @@ RETURNS BOOLEAN AS $$
 BEGIN
   RETURN EXISTS (
     SELECT 1 FROM public.profiles
-    WHERE id = auth.uid() AND role = 'admin'
+    WHERE id = auth.uid() AND role::text IN ('admin', 'super_admin', 'analyst')
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- Strict billing check: only real admins may manage subscriptions & payments
+CREATE OR REPLACE FUNCTION public.is_billing_admin()
+RETURNS BOOLEAN AS $$
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE id = auth.uid() AND role::text IN ('admin', 'super_admin')
   );
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
@@ -358,12 +372,18 @@ DROP POLICY IF EXISTS "Users can view their own subscriptions" ON public.subscri
 CREATE POLICY "Users can view their own subscriptions" ON public.subscriptions FOR SELECT USING (auth.uid() = user_id);
 DROP POLICY IF EXISTS "Admins can view all subscriptions" ON public.subscriptions;
 CREATE POLICY "Admins can view all subscriptions" ON public.subscriptions FOR SELECT USING (public.is_admin());
+DROP POLICY IF EXISTS "Billing admins can manage subscriptions" ON public.subscriptions;
+CREATE POLICY "Billing admins can manage subscriptions" ON public.subscriptions FOR ALL USING (public.is_billing_admin()) WITH CHECK (public.is_billing_admin());
 
 -- Payments RLS
 DROP POLICY IF EXISTS "Users can view their own payments" ON public.payments;
 CREATE POLICY "Users can view their own payments" ON public.payments FOR SELECT USING (auth.uid() = user_id);
 DROP POLICY IF EXISTS "Admins can view all payments" ON public.payments;
 CREATE POLICY "Admins can view all payments" ON public.payments FOR SELECT USING (public.is_admin());
+DROP POLICY IF EXISTS "Billing admins can manage payments" ON public.payments;
+CREATE POLICY "Billing admins can manage payments" ON public.payments FOR ALL USING (public.is_billing_admin()) WITH CHECK (public.is_billing_admin());
+DROP POLICY IF EXISTS "Users can submit activation requests" ON public.payments;
+CREATE POLICY "Users can submit activation requests" ON public.payments FOR INSERT WITH CHECK (auth.uid() = user_id AND provider = 'manual' AND status = 'created'::public.payment_status);
 
 -- Markets RLS
 DROP POLICY IF EXISTS "Anyone can view active markets" ON public.markets;
@@ -411,3 +431,53 @@ DROP POLICY IF EXISTS "Admins can view audit logs" ON public.audit_logs;
 CREATE POLICY "Admins can view audit logs" ON public.audit_logs FOR SELECT USING (public.is_admin());
 DROP POLICY IF EXISTS "Admins can insert audit logs" ON public.audit_logs;
 CREATE POLICY "Admins can insert audit logs" ON public.audit_logs FOR INSERT WITH CHECK (public.is_admin());
+
+-- ============================================================================
+-- MANUAL SUBSCRIPTION ADMINISTRATION (no payment gateway)
+-- ============================================================================
+
+-- Safe self-service cancellation: a subscriber can only set the cancel flags,
+-- never the period dates, plan or status.
+CREATE OR REPLACE FUNCTION public.cancel_my_subscription(sub_id UUID)
+RETURNS BOOLEAN AS $$
+DECLARE
+  owner UUID;
+BEGIN
+  SELECT user_id INTO owner FROM public.subscriptions WHERE id = sub_id;
+  IF owner IS NULL OR owner <> auth.uid() THEN
+    RETURN FALSE;
+  END IF;
+
+  UPDATE public.subscriptions
+  SET cancel_at_period_end = TRUE,
+      cancelled_at = NOW()
+  WHERE id = sub_id
+    AND user_id = auth.uid();
+
+  RETURN TRUE;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- Auto-expiry sweep: marks any active/trialing subscription whose period has ended.
+CREATE OR REPLACE FUNCTION public.expire_overdue_subscriptions()
+RETURNS INTEGER AS $$
+DECLARE
+  affected INTEGER := 0;
+BEGIN
+  IF NOT public.is_billing_admin() THEN
+    RAISE EXCEPTION 'Not authorized to run expiry sweep';
+  END IF;
+
+  UPDATE public.subscriptions s
+  SET status = CASE
+        WHEN s.cancel_at_period_end THEN 'cancelled'::public.subscription_status
+        ELSE 'expired'::public.subscription_status
+      END
+  WHERE s.status IN ('active', 'trialing')
+    AND s.current_period_end IS NOT NULL
+    AND s.current_period_end < NOW();
+
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  RETURN affected;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
