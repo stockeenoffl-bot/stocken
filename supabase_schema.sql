@@ -10,7 +10,10 @@ EXCEPTION
     WHEN duplicate_object THEN null;
 END $$;
 
--- Migration to ensure 'user' exists in older databases where this type was already created
+-- Migration to ensure all roles exist in older databases where this type was already created
+ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'super_admin';
+ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'editor';
+ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'analyst';
 ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'user';
 
 DO $$ BEGIN
@@ -283,22 +286,43 @@ DO $$ BEGIN
     CREATE TRIGGER update_analyses_modtime BEFORE UPDATE ON analyses FOR EACH ROW EXECUTE FUNCTION update_modified_column();
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
--- Function to handle new user registration
+-- Function to handle new user registration (new accounts default to 'pending' until admin approves)
 CREATE OR REPLACE FUNCTION public.handle_new_user()
-RETURNS trigger AS $$
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $fn$
+DECLARE
+  v_email TEXT := LOWER(TRIM(COALESCE(new.email, '')));
+  v_full_name TEXT := COALESCE(NULLIF(TRIM(new.raw_user_meta_data->>'full_name'), ''), SPLIT_PART(v_email, '@', 1));
+  v_req_role TEXT := LOWER(TRIM(COALESCE(new.raw_user_meta_data->>'role', 'user')));
+  v_role user_role := 'user';
+  v_status user_status := 'pending';
 BEGIN
-  INSERT INTO public.profiles (id, email, full_name, role, status)
-  VALUES (new.id, new.email, new.raw_user_meta_data->>'full_name', 'user', 'active');
+  IF v_email = 'stockenofficial@gmail.com' THEN
+    v_role := 'super_admin';
+    v_status := 'active';
+  ELSIF v_req_role IN ('editor', 'analyst') THEN
+    v_role := 'editor';
+    v_status := 'pending';
+  END IF;
+
+  INSERT INTO public.profiles (id, email, full_name, display_name, role, status)
+  VALUES (new.id, COALESCE(new.email, v_email), v_full_name, v_full_name, v_role, v_status)
+  ON CONFLICT (id) DO UPDATE SET
+    email = EXCLUDED.email,
+    full_name = COALESCE(NULLIF(public.profiles.full_name, ''), EXCLUDED.full_name),
+    updated_at = NOW();
   RETURN new;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$fn$;
 
 -- Trigger for new user
-DO $$ BEGIN
-    CREATE TRIGGER on_auth_user_created
-      AFTER INSERT ON auth.users
-      FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
-EXCEPTION WHEN duplicate_object THEN null; END $$;
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
 -- Insert default markets
 INSERT INTO public.markets (symbol, name, exchange) VALUES
@@ -331,14 +355,18 @@ ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- Helper functions for RLS
 CREATE OR REPLACE FUNCTION public.is_admin()
-RETURNS BOOLEAN AS $$
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $fn$
 BEGIN
   RETURN EXISTS (
     SELECT 1 FROM public.profiles
-    WHERE id = auth.uid() AND role::text IN ('admin', 'super_admin', 'analyst')
+    WHERE id = auth.uid() AND status::text = 'active' AND role::text IN ('admin', 'super_admin', 'editor', 'analyst')
   );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$fn$;
 
 -- Strict billing check: only real admins may manage subscriptions & payments
 CREATE OR REPLACE FUNCTION public.is_billing_admin()

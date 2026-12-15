@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 
@@ -21,11 +21,16 @@ interface AuthContextType {
   isSuperAdmin: boolean
   isEditor: boolean
   isUser: boolean
+  isApproved: boolean
+  isPending: boolean
+  isBlocked: boolean
+  isRecovery: boolean
   hasAdminAccess: boolean
   hasEditorAccess: boolean
   canViewSubscriptions: boolean
   signOut: () => Promise<void>
-  refreshProfile: () => Promise<void>
+  refreshProfile: () => Promise<Profile | null>
+  clearRecovery: () => void
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -37,150 +42,248 @@ const AuthContext = createContext<AuthContextType>({
   isSuperAdmin: false,
   isEditor: false,
   isUser: true,
+  isApproved: false,
+  isPending: false,
+  isBlocked: false,
+  isRecovery: false,
   hasAdminAccess: false,
   hasEditorAccess: false,
   canViewSubscriptions: false,
   signOut: async () => {},
-  refreshProfile: async () => {},
+  refreshProfile: async () => null,
+  clearRecovery: () => {},
 })
+
+export function isKnownSuperAdminEmail(email?: string | null): boolean {
+  const normalized = (email || '').toLowerCase().trim()
+  if (!normalized) return false
+  const envAdminEmails = ((import.meta.env.VITE_ADMIN_EMAILS as string) || '')
+    .toLowerCase()
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean)
+  return normalized === 'stockenofficial@gmail.com' || envAdminEmails.includes(normalized)
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [isRecovery, setIsRecovery] = useState(false)
 
-  const fetchProfile = async (userId: string) => {
+  // Guard against out-of-order async profile fetches
+  const fetchSeqRef = useRef(0)
+
+  const fetchProfile = useCallback(async (authUser: User): Promise<Profile | null> => {
+    const seq = ++fetchSeqRef.current
     try {
-      const { data: authData } = await supabase.auth.getUser()
-      const userEmail = authData?.user?.email?.toLowerCase().trim() || ''
-
-      // Configured admin emails
-      const envAdminEmails = (import.meta.env.VITE_ADMIN_EMAILS as string || '')
-        .toLowerCase()
-        .split(',')
-        .map(e => e.trim())
-        .filter(Boolean)
-      const isKnownAdminEmail = userEmail === 'stockenofficial@gmail.com' || envAdminEmails.includes(userEmail)
+      const userEmail = (authUser.email || '').toLowerCase().trim()
+      const knownSuperAdmin = isKnownSuperAdminEmail(userEmail)
 
       const { data, error } = await supabase
         .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .single()
+        .select('id, email, full_name, display_name, avatar_url, role, status')
+        .eq('id', authUser.id)
+        .maybeSingle()
 
-      if (error || !data) {
-        // Self-healing: Read requested role from user metadata
-        const metadataRole = authData?.user?.user_metadata?.role as Profile['role'] | undefined
-        const validRoles: Profile['role'][] = ['editor', 'analyst', 'user', 'admin', 'super_admin']
-        let assignedRole: Profile['role'] = 'user'
+      if (seq !== fetchSeqRef.current) return null
 
-        if (isKnownAdminEmail) {
-          assignedRole = 'admin'
-        } else if (metadataRole && validRoles.includes(metadataRole)) {
-          // Never allow direct self-assignment to admin/super_admin from metadata
-          assignedRole = (metadataRole === 'editor' || metadataRole === 'analyst') ? 'editor' : 'user'
-        }
+      if (!error && data) {
+        let resolved = data as Profile
 
-        const userDisplayName = isKnownAdminEmail ? 'Admin' : (assignedRole === 'editor' ? 'Editor' : 'User')
-        const userFullName = authData?.user?.user_metadata?.full_name || authData?.user?.email?.split('@')[0] || userDisplayName
-
-        if (authData?.user) {
-          const { data: newProfile } = await supabase
+        // Guarantee known Super Admin email always has super_admin + active access
+        if (knownSuperAdmin && (resolved.role !== 'super_admin' || resolved.status !== 'active')) {
+          resolved = { ...resolved, role: 'super_admin', status: 'active' }
+          // Best-effort sync to DB (requires super_admin enum value from migration)
+          void supabase
             .from('profiles')
-            .upsert(
-              {
-                id: userId,
-                email: authData.user.email || '',
-                full_name: userFullName,
-                display_name: userDisplayName,
-                role: assignedRole,
-                status: 'active',
-              },
-              { onConflict: 'id' }
-            )
-            .select()
-            .single()
-
-          if (newProfile) {
-            setProfile(newProfile as Profile)
-          } else {
-            // In-memory fallback
-            setProfile({
-              id: userId,
-              email: authData.user.email || '',
-              full_name: userFullName,
-              display_name: userDisplayName,
-              avatar_url: null,
-              role: assignedRole,
-              status: 'active',
+            .update({ role: 'super_admin', status: 'active' })
+            .eq('id', authUser.id)
+            .then(({ error: upErr }) => {
+              if (upErr) {
+                // Fallback if enum hasn't been migrated yet
+                void supabase
+                  .from('profiles')
+                  .update({ role: 'admin', status: 'active' })
+                  .eq('id', authUser.id)
+              }
             })
-          }
         }
-      } else {
-        // If it is a known admin email and not yet admin in db, auto-upgrade in DB & memory
-        if (isKnownAdminEmail && data.role !== 'admin' && data.role !== 'super_admin') {
-          supabase.from('profiles').update({ role: 'admin' }).eq('id', userId).then(() => {})
-          setProfile({ ...data, role: 'admin' } as Profile)
-        } else {
-          setProfile(data as Profile)
-        }
+
+        setProfile(resolved)
+        return resolved
       }
+
+      // Self-healing when profile row is missing (e.g., legacy auth.users account)
+      const metadataRole = (authUser.user_metadata?.role as string | undefined)?.toLowerCase()
+      const assignedRole: Profile['role'] = knownSuperAdmin
+        ? 'super_admin'
+        : metadataRole === 'editor' || metadataRole === 'analyst'
+        ? 'editor'
+        : 'user'
+      const assignedStatus: Profile['status'] = knownSuperAdmin ? 'active' : 'pending'
+      const fullName =
+        (authUser.user_metadata?.full_name as string | undefined)?.trim() ||
+        authUser.email?.split('@')[0] ||
+        (knownSuperAdmin ? 'Super Admin' : 'Trader')
+
+      const { data: created } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: authUser.id,
+            email: authUser.email || userEmail,
+            full_name: fullName,
+            display_name: fullName,
+            role: assignedRole,
+            status: assignedStatus,
+          },
+          { onConflict: 'id' }
+        )
+        .select('id, email, full_name, display_name, avatar_url, role, status')
+        .maybeSingle()
+
+      if (seq !== fetchSeqRef.current) return null
+
+      const fallbackProfile: Profile = (created as Profile | null) || {
+        id: authUser.id,
+        email: authUser.email || userEmail,
+        full_name: fullName,
+        display_name: fullName,
+        avatar_url: null,
+        role: assignedRole,
+        status: assignedStatus,
+      }
+      setProfile(fallbackProfile)
+      return fallbackProfile
     } catch (err) {
       console.error('Unexpected error fetching profile:', err)
+      if (seq !== fetchSeqRef.current) return null
+      // Ensure known super admin is never locked out by transient fetch errors
+      if (isKnownSuperAdminEmail(authUser.email)) {
+        const emergencyAdmin: Profile = {
+          id: authUser.id,
+          email: authUser.email || '',
+          full_name: (authUser.user_metadata?.full_name as string) || 'Super Admin',
+          display_name: 'Super Admin',
+          avatar_url: null,
+          role: 'super_admin',
+          status: 'active',
+        }
+        setProfile(emergencyAdmin)
+        return emergencyAdmin
+      }
+      setProfile(null)
+      return null
     } finally {
-      setLoading(false)
+      if (seq === fetchSeqRef.current) {
+        setLoading(false)
+      }
     }
-  }
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session)
-      setUser(session?.user ?? null)
-      if (session?.user) {
-        fetchProfile(session.user.id)
-      } else {
-        setLoading(false)
-      }
-    })
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session)
-      setUser(session?.user ?? null)
-      if (session?.user) {
-        fetchProfile(session.user.id)
-      } else {
-        setProfile(null)
-        setLoading(false)
-      }
-    })
-
-    return () => subscription.unsubscribe()
   }, [])
 
-  const isSuperAdmin = Boolean(profile?.role === 'super_admin')
-  const isAdmin = Boolean(profile && ['admin', 'super_admin'].includes(profile.role))
-  const isEditor = Boolean(profile && ['editor', 'analyst'].includes(profile.role))
-  const isUser = Boolean(!profile || profile.role === 'user')
+  useEffect(() => {
+    let mounted = true
 
-  const hasAdminAccess = isAdmin || isSuperAdmin
-  const hasEditorAccess = hasAdminAccess || isEditor
-  const canViewSubscriptions = hasAdminAccess // Only admin can view customer subscriptions and payments
-
-  const refreshProfile = async () => {
-    if (user) {
-      await fetchProfile(user.id)
+    // Detect recovery hash or query params on initial page load
+    const hash = window.location.hash || ''
+    const search = window.location.search || ''
+    if (hash.includes('type=recovery') || search.includes('type=recovery')) {
+      setIsRecovery(true)
     }
-  }
 
-  const signOut = async () => {
+    // Initial session bootstrap
+    supabase.auth
+      .getSession()
+      .then(({ data: { session: initialSession } }) => {
+        if (!mounted) return
+        setSession(initialSession)
+        setUser(initialSession?.user ?? null)
+        if (initialSession?.user) {
+          void fetchProfile(initialSession.user)
+        } else {
+          setProfile(null)
+          setLoading(false)
+        }
+      })
+      .catch(() => {
+        if (mounted) setLoading(false)
+      })
+
+    // Subscribe to auth state transitions (never await Supabase calls synchronously inside callback)
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!mounted) return
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsRecovery(true)
+      }
+
+      setSession(nextSession)
+      setUser(nextSession?.user ?? null)
+
+      if (nextSession?.user) {
+        // Keep loading=true until profile resolves on sign-in so RouteGuards never redirect early
+        if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+          setLoading(true)
+        }
+        const authUser = nextSession.user
+        setTimeout(() => {
+          if (mounted) {
+            void fetchProfile(authUser)
+          }
+        }, 0)
+      } else {
+        fetchSeqRef.current += 1
+        setProfile(null)
+        setIsRecovery(false)
+        setLoading(false)
+      }
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [fetchProfile])
+
+  const isSuperAdmin = Boolean(
+    profile?.role === 'super_admin' || isKnownSuperAdminEmail(user?.email)
+  )
+  const isAdmin = Boolean(profile && ['admin', 'super_admin'].includes(profile.role)) || isSuperAdmin
+  const isEditor = Boolean(profile && ['editor', 'analyst'].includes(profile.role))
+  const isUser = Boolean(!isAdmin && !isEditor)
+
+  const isApproved = Boolean(isSuperAdmin || profile?.status === 'active')
+  const isPending = Boolean(!isSuperAdmin && profile?.status === 'pending')
+  const isBlocked = Boolean(
+    !isSuperAdmin && profile && ['suspended', 'banned', 'inactive'].includes(profile.status)
+  )
+
+  const hasAdminAccess = isApproved && (isAdmin || isSuperAdmin)
+  const hasEditorAccess = isApproved && (hasAdminAccess || isEditor)
+  const canViewSubscriptions = hasAdminAccess
+
+  const refreshProfile = useCallback(async (): Promise<Profile | null> => {
+    if (!user) return null
+    return await fetchProfile(user)
+  }, [user, fetchProfile])
+
+  const signOut = useCallback(async () => {
+    fetchSeqRef.current += 1
+    setIsRecovery(false)
     await supabase.auth.signOut()
     setSession(null)
     setUser(null)
     setProfile(null)
-  }
+    setLoading(false)
+  }, [])
+
+  const clearRecovery = useCallback(() => {
+    setIsRecovery(false)
+  }, [])
 
   return (
     <AuthContext.Provider
@@ -193,11 +296,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isSuperAdmin,
         isEditor,
         isUser,
+        isApproved,
+        isPending,
+        isBlocked,
+        isRecovery,
         hasAdminAccess,
         hasEditorAccess,
         canViewSubscriptions,
         signOut,
         refreshProfile,
+        clearRecovery,
       }}
     >
       {children}

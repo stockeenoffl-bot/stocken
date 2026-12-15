@@ -14,6 +14,8 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { aliceBlueService, type GatewayStatus } from '@/services/aliceBlueService'
+import { supabase } from '@/lib/supabase'
+import { toast } from 'sonner'
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -41,6 +43,38 @@ export default function Security() {
   // Broker connection status (credentials & session live on the server)
   const [brokerStatus, setBrokerStatus] = useState<GatewayStatus | null>(aliceBlueService.getStatus())
   const [refreshing, setRefreshing] = useState(false)
+
+  // Real password update state
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [updatingPassword, setUpdatingPassword] = useState(false)
+
+  const handleUpdatePassword = async () => {
+    if (newPassword.length < 6) {
+      toast.error('New password must be at least 6 characters long.')
+      return
+    }
+    if (newPassword !== confirmNewPassword) {
+      toast.error('New password and confirmation do not match.')
+      return
+    }
+    setUpdatingPassword(true)
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword })
+      if (error) {
+        toast.error(error.message)
+        return
+      }
+      setNewPassword('')
+      setConfirmNewPassword('')
+      toast.success('Access password updated successfully!')
+      handleSave('Access password updated successfully!')
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update password')
+    } finally {
+      setUpdatingPassword(false)
+    }
+  }
 
   useEffect(() => {
     void aliceBlueService.refreshStatus().then((st) => st && setBrokerStatus(st))
@@ -390,31 +424,31 @@ export default function Security() {
               {/* Password Config */}
               <div className="space-y-3 p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]">
                 <h4 className="text-xs font-bold text-[var(--text-secondary)] flex items-center gap-1.5">
-                  <Key size={14} /> Update Access Password
+                  <Key size={14} /> Update Your Account Password
                 </h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <input
                     type="password"
-                    placeholder="Current Password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="New Password (min 6 chars)"
                     className="px-3 py-2 rounded-md border text-xs outline-none bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
                   />
                   <input
                     type="password"
-                    placeholder="New Password"
-                    className="px-3 py-2 rounded-md border text-xs outline-none bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
-                  />
-                  <input
-                    type="password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
                     placeholder="Confirm New Password"
                     className="px-3 py-2 rounded-md border text-xs outline-none bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
                   />
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleSave('Access password successfully updated!')}
-                  className="px-4 py-2 mt-2 rounded bg-[var(--accent-indigo)] text-white text-xs font-bold hover:brightness-110 transition-all"
+                  disabled={updatingPassword}
+                  onClick={() => void handleUpdatePassword()}
+                  className="px-4 py-2 mt-2 rounded bg-[var(--accent-indigo)] text-white text-xs font-bold hover:brightness-110 transition-all disabled:opacity-60"
                 >
-                  Change Password
+                  {updatingPassword ? 'Updating...' : 'Change Password'}
                 </button>
               </div>
 

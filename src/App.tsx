@@ -1,7 +1,9 @@
-import { Routes, Route } from 'react-router-dom'
+import { useEffect } from 'react'
+import { Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { Toaster } from 'sonner'
 import { MarketProvider } from '@/contexts/MarketContext'
 import { AnalysisProvider } from '@/contexts/AnalysisContext'
-import { AuthProvider } from '@/contexts/AuthContext'
+import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { AdminRoute, AdminOnlyRoute, ClientRoute, PublicRoute } from '@/components/layout/RouteGuards'
 
 import DashboardLayout from '@/components/layout/DashboardLayout'
@@ -9,6 +11,7 @@ import Landing from '@/pages/Landing'
 import Login from '@/pages/Login'
 import Register from '@/pages/Register'
 import ForgotPassword from '@/pages/ForgotPassword'
+import ResetPassword from '@/pages/ResetPassword'
 import Terms from '@/pages/Terms'
 import Privacy from '@/pages/Privacy'
 import SebiDisclaimer from '@/pages/SebiDisclaimer'
@@ -30,9 +33,25 @@ import Broker from '@/pages/Broker'
 import Home from '@/pages/Home'
 import IndianMarkets from '@/pages/IndianMarkets'
 
+function RecoveryWatcher() {
+  const { isRecovery } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (isRecovery && location.pathname !== '/reset-password') {
+      navigate('/reset-password', { replace: true })
+    }
+  }, [isRecovery, location.pathname, navigate])
+
+  return null
+}
+
 export default function App() {
   return (
     <AuthProvider>
+      <RecoveryWatcher />
+      <Toaster position="top-right" theme="dark" richColors closeButton />
       <MarketProvider>
         <AnalysisProvider>
           <Routes>
@@ -46,6 +65,7 @@ export default function App() {
             <Route path="/about" element={<AboutUs />} />
             <Route path="/contact" element={<ContactUs />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
 
             {/* Guest-Only Auth Routes */}
             <Route element={<PublicRoute />}>
