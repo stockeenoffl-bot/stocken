@@ -147,7 +147,7 @@ export default function Landing() {
                 className="px-5 py-2.5 rounded-md border text-sm font-medium transition-all duration-200 hover:bg-[var(--bg-tertiary)]"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
               >
-                Create Free Account
+                Create Account
               </button>
             </div>
             <div className="flex items-center gap-5">

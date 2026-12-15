@@ -16,8 +16,6 @@ import {
   X,
   FileText,
   AlertTriangle,
-  LineChart,
-  PenSquare,
   MessageCircle,
   CheckCircle2,
 } from 'lucide-react'
@@ -48,7 +46,6 @@ export default function Register() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
-  const [selectedRole, setSelectedRole] = useState<'user' | 'editor'>('user')
 
   const [agreedTerms, setAgreedTerms] = useState(false)
   const [showTermsModal, setShowTermsModal] = useState(false)
@@ -101,7 +98,7 @@ export default function Register() {
           emailRedirectTo: `${getSiteOrigin()}/login`,
           data: {
             full_name: cleanName,
-            role: selectedRole,
+            role: 'user',
           },
         },
       })
@@ -133,7 +130,7 @@ export default function Register() {
                 email: cleanEmail,
                 full_name: cleanName,
                 display_name: cleanName,
-                role: superAdmin ? 'super_admin' : selectedRole,
+                role: superAdmin ? 'super_admin' : 'user',
                 status: superAdmin ? 'active' : 'pending',
               },
               { onConflict: 'id' }
@@ -267,50 +264,6 @@ export default function Register() {
         )}
 
         <form onSubmit={handleRegister} className="space-y-3.5">
-          {/* Account Role Selection */}
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-              Select Account Role
-            </label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setSelectedRole('user')}
-                className={`p-3 rounded-xl border text-left transition-all ${
-                  selectedRole === 'user'
-                    ? 'bg-[var(--accent-indigo)]/15 border-[var(--accent-indigo)] text-white shadow-sm'
-                    : 'bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 font-bold text-xs text-white">
-                  <LineChart size={14} className="text-emerald-400" />
-                  <span>Subscriber</span>
-                </div>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 leading-tight">
-                  View live charts, zones, OI data &amp; market analysis
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedRole('editor')}
-                className={`p-3 rounded-xl border text-left transition-all ${
-                  selectedRole === 'editor'
-                    ? 'bg-blue-500/15 border-blue-500 text-white shadow-sm'
-                    : 'bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-white'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 font-bold text-xs text-white">
-                  <PenSquare size={14} className="text-blue-400" />
-                  <span>Chart Editor</span>
-                </div>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 leading-tight">
-                  Edit &amp; publish charts/zones (requires admin approval)
-                </p>
-              </button>
-            </div>
-          </div>
-
           {/* Full Name */}
           <div>
             <label htmlFor="reg-name" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
@@ -481,9 +434,7 @@ export default function Register() {
             className="w-full py-2.5 rounded-lg bg-[var(--accent-indigo)] text-white text-sm font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2 mt-4 disabled:opacity-60 shadow-lg shadow-indigo-500/15"
           >
             {loading ? <Loader2 className="animate-spin" size={16} /> : null}
-            {loading
-              ? 'Creating account...'
-              : `Register as ${selectedRole === 'editor' ? 'Chart Editor' : 'Subscriber'}`}
+            {loading ? 'Creating account...' : 'Create Account'}
           </button>
         </form>
 
