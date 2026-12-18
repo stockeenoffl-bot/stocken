@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { AlertTriangle, CheckCircle2, Clock, Copy, Loader2, MessageCircle, Smartphone, Upload } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Clock, Copy, Loader2, MessageCircle, Smartphone, Tag, Upload, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   COMPLIANCE_PLANS,
@@ -11,6 +11,7 @@ import {
   type SubscriptionPlan,
 } from '@/services/subscriptionService'
 import { buildUpiLink, paymentService, selectedPlan, type PaymentSettings } from '@/services/paymentService'
+import { couponService, normaliseCode, periodLabel, selectedCoupon, type CouponCheck } from '@/services/couponService'
 
 const MAX_PROOF_BYTES = 5 * 1024 * 1024
 const PROOF_TYPES = ['image/jpeg', 'image/png', 'image/webp']
@@ -18,8 +19,16 @@ const PROOF_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const inputCls =
   'w-full px-3 py-2.5 rounded-lg border text-sm outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]'
 
-/** Pay by UPI, then submit UTR + screenshot. Used for new accounts and renewals. */
-export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan?: string; onSubmitted?: () => void }) {
+interface Props {
+  initialPlan?: string
+  /** Payment details were sent and now wait for approval. */
+  onSubmitted?: () => void
+  /** A free code started access right away. */
+  onActivated?: () => void
+}
+
+/** Pay by UPI, then submit UTR + screenshot - or use a coupon code. For new accounts and renewals. */
+export default function PaymentPanel({ initialPlan, onSubmitted, onActivated }: Props) {
   const [plans, setPlans] = useState<SubscriptionPlan[]>(COMPLIANCE_PLANS)
   const [settings, setSettings] = useState<PaymentSettings | null>(null)
   const [lastRequest, setLastRequest] = useState<PaymentRow | null>(null)
@@ -31,6 +40,34 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
   const [proof, setProof] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+
+  const [codeInput, setCodeInput] = useState('')
+  const [coupon, setCoupon] = useState<CouponCheck | null>(null)
+  const [couponError, setCouponError] = useState('')
+  const [checkingCode, setCheckingCode] = useState(false)
+
+  const applyCode = useCallback(async (code: string, slug: string) => {
+    const clean = normaliseCode(code)
+    if (!clean) return
+    setCheckingCode(true)
+    setCouponError('')
+    try {
+      setCoupon(await couponService.check(clean, slug))
+    } catch (err) {
+      setCoupon(null)
+      setCodeInput(clean)
+      setCouponError(errMsg(err))
+    } finally {
+      setCheckingCode(false)
+    }
+  }, [])
+
+  const removeCode = () => {
+    selectedCoupon.clear()
+    setCoupon(null)
+    setCodeInput('')
+    setCouponError('')
+  }
 
   const loadRequests = useCallback(async () => {
     const rows = (await subscriptionService.getMyActivationRequests()) as PaymentRow[]
@@ -49,11 +86,14 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
       setPlans(p)
       setSettings(s)
       setLoading(false)
+      // A code from a shared signup link is applied by itself
+      const saved = selectedCoupon.get()
+      if (saved) void applyCode(saved, initialPlan || selectedPlan.get() || 'quarterly')
     })()
     return () => {
       alive = false
     }
-  }, [loadRequests])
+  }, [loadRequests, applyCode, initialPlan])
 
   const waiting = lastRequest?.status === 'created'
 
@@ -79,9 +119,34 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
     setProof(file)
   }
 
+  const choosePlan = (slug: string) => {
+    setPlanSlug(slug)
+    // The price, and whether the code fits, depend on the plan
+    if (coupon && coupon.kind !== 'free') void applyCode(coupon.code, slug)
+  }
+
+  const handleRedeem = async () => {
+    if (!coupon) return
+    setError('')
+    setSubmitting(true)
+    try {
+      const until = await couponService.redeemFree(coupon.code)
+      selectedPlan.clear()
+      toast.success(
+        `Your access is active until ${new Date(until).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}.`
+      )
+      onActivated?.()
+    } catch (err) {
+      setError(errMsg(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    if (checkingCode) return
     const cleanUtr = utr.replace(/\s/g, '').toUpperCase()
     if (!/^[A-Z0-9]{12,22}$/.test(cleanUtr) || !/[0-9]{6}/.test(cleanUtr)) {
       setError('Please enter the full UTR / UPI transaction ID (12 digits for UPI).')
@@ -93,8 +158,15 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
     }
     setSubmitting(true)
     try {
-      await paymentService.submitRequest({ planSlug: plan.slug, utr: cleanUtr, proof, note: note.trim() })
+      await paymentService.submitRequest({
+        planSlug: plan.slug,
+        utr: cleanUtr,
+        proof,
+        note: note.trim(),
+        couponCode: coupon?.code,
+      })
       selectedPlan.clear()
+      removeCode()
       toast.success('Payment details sent. We will check and activate your plan.')
       setUtr('')
       setNote('')
@@ -134,7 +206,85 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
   }
 
   const upiReady = Boolean(settings?.upi_id)
-  const upiLink = upiReady ? buildUpiLink(settings!, plan.price, `Zonal Edge ${plan.slug}`) : ''
+  const amount = coupon && coupon.kind !== 'free' ? Number(coupon.final_price) : Number(plan.price)
+  const upiLink = upiReady ? buildUpiLink(settings!, amount, `Zonal Edge ${plan.slug}`) : ''
+
+  const couponBox = coupon ? (
+    <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex items-start justify-between gap-2">
+      <div className="text-xs text-emerald-200 leading-relaxed">
+        <span className="font-mono font-bold">{coupon.code}</span> applied:{' '}
+        {coupon.kind === 'free' ? (
+          <strong>{periodLabel(coupon.access_period)} of free access</strong>
+        ) : (
+          <>
+            <strong>₹{(Number(coupon.original_price) - amount).toLocaleString('en-IN')} off</strong>
+            {coupon.access_period && <> · {periodLabel(coupon.access_period)} of access</>}
+          </>
+        )}
+      </div>
+      <button type="button" onClick={removeCode} aria-label="Remove code" className="p-1 -m-1 text-emerald-300 hover:text-white">
+        <X size={14} />
+      </button>
+    </div>
+  ) : (
+    <div>
+      <label htmlFor="pay-code" className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] mb-2">
+        <Tag size={13} /> Have a coupon code?
+      </label>
+      <div className="flex gap-2">
+        <input
+          id="pay-code"
+          value={codeInput}
+          onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return
+            e.preventDefault()
+            void applyCode(codeInput, plan.slug)
+          }}
+          maxLength={30}
+          autoComplete="off"
+          placeholder="Enter code"
+          className={`${inputCls} font-mono`}
+        />
+        <button
+          type="button"
+          onClick={() => void applyCode(codeInput, plan.slug)}
+          disabled={checkingCode || !codeInput.trim()}
+          className="px-4 rounded-lg border text-xs font-bold bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent-indigo)] disabled:opacity-50"
+        >
+          {checkingCode ? <Loader2 size={14} className="animate-spin" /> : 'Apply'}
+        </button>
+      </div>
+      {couponError && (
+        <p role="alert" className="mt-1.5 text-xs text-rose-300">
+          {couponError}
+        </p>
+      )}
+    </div>
+  )
+
+  if (coupon?.kind === 'free') {
+    return (
+      <div className="space-y-4 text-left">
+        {couponBox}
+        {error && (
+          <p role="alert" className="text-xs text-rose-300">
+            {error}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleRedeem()}
+          disabled={submitting}
+          className="w-full py-3 rounded-lg bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700 flex items-center justify-center gap-2 disabled:opacity-60"
+        >
+          {submitting && <Loader2 size={15} className="animate-spin" />}
+          {submitting ? 'Starting...' : `Start ${periodLabel(coupon.access_period)} free access`}
+        </button>
+        <p className="text-[11px] text-center text-[var(--text-muted)]">No payment needed.</p>
+      </div>
+    )
+  }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5 text-left">
@@ -157,7 +307,7 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
               key={p.slug}
               type="button"
               aria-pressed={p.slug === plan.slug}
-              onClick={() => setPlanSlug(p.slug)}
+              onClick={() => choosePlan(p.slug)}
               className={`p-3 rounded-xl border text-left transition-colors ${
                 p.slug === plan.slug
                   ? 'border-[var(--accent-indigo)] bg-indigo-500/10'
@@ -173,14 +323,19 @@ export default function PaymentPanel({ initialPlan, onSubmitted }: { initialPlan
         </div>
       </fieldset>
 
+      {couponBox}
+
       <div>
         <p className="text-xs font-semibold text-[var(--text-primary)] mb-2">
-          2. Pay ₹{Number(plan.price).toLocaleString('en-IN')} by UPI
+          2. Pay ₹{amount.toLocaleString('en-IN')} by UPI{' '}
+          {amount < Number(plan.price) && (
+            <s className="font-normal text-[var(--text-muted)]">₹{Number(plan.price).toLocaleString('en-IN')}</s>
+          )}
         </p>
         {upiReady ? (
           <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] flex flex-col items-center gap-3">
             <div className="p-3 bg-white rounded-lg">
-              <QRCodeSVG value={upiLink} size={168} title={`UPI QR code for ₹${plan.price}`} />
+              <QRCodeSVG value={upiLink} size={168} title={`UPI QR code for ₹${amount}`} />
             </div>
             <button
               type="button"

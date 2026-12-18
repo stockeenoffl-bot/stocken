@@ -5,7 +5,6 @@ import {
   XCircle,
   Plus,
   Loader2,
-  Trash2,
   Calendar,
   Clock,
   RotateCcw,
@@ -39,6 +38,8 @@ import {
 import { paymentService, whatsappLink } from '@/services/paymentService'
 import PaymentPanel from '@/components/billing/PaymentPanel'
 import PaymentSettingsForm from '@/components/billing/PaymentSettingsForm'
+import CouponManager from '@/components/billing/CouponManager'
+import { periodLabel } from '@/services/couponService'
 import { useAuth } from '@/contexts/AuthContext'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
@@ -110,6 +111,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
     reference: '',
     notes: '',
     paymentRowId: '' as string | null,
+    accessPeriod: null as string | null,
   })
   const [granting, setGranting] = useState(false)
 
@@ -122,39 +124,6 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const [extendingId, setExtendingId] = useState<string | null>(null)
   const [approvingId, setApprovingId] = useState<string | null>(null)
   const [justApproved, setJustApproved] = useState<{ name: string; until: string; link: string | null } | null>(null)
-
-  // Coupon Management State (unchanged)
-  const [coupons, setCoupons] = useState([
-    { code: 'SUMMER50', discount: '50%', type: 'Percentage', status: 'Active' },
-    { code: 'WELCOME10', discount: '₹100 Fixed', type: 'Fixed Amt', status: 'Active' },
-    { code: 'VIPDEAL', discount: '30%', type: 'Percentage', status: 'Expired' },
-  ])
-  const [newCouponCode, setNewCouponCode] = useState('')
-  const [newCouponDiscount, setNewCouponDiscount] = useState('')
-
-  const handleAddCoupon = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!newCouponCode || !newCouponDiscount) return
-    setCoupons((prev) => [
-      ...prev,
-      { code: newCouponCode.toUpperCase().trim(), discount: newCouponDiscount, type: 'Percentage', status: 'Active' },
-    ])
-    setNewCouponCode('')
-    setNewCouponDiscount('')
-    toast.success(`Coupon ${newCouponCode.toUpperCase().trim()} added!`)
-  }
-
-  const handleDeleteCoupon = (code: string) => {
-    setCoupons((prev) => prev.filter((c) => c.code !== code))
-    toast.success(`Coupon ${code} removed`)
-  }
-
-  const handleToggleCouponStatus = (code: string) => {
-    setCoupons((prev) =>
-      prev.map((c) => (c.code === code ? { ...c, status: c.status === 'Active' ? 'Expired' : 'Active' } : c))
-    )
-    toast.success(`Coupon status updated`)
-  }
 
   // ---------------------------------------------------------------- DATA LOADING
   const loadClientData = async () => {
@@ -290,6 +259,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
         reference: request.metadata?.reference || '',
         notes: `Confirmed request ${request.id.slice(0, 8)}`,
         paymentRowId: request.id,
+        accessPeriod: request.metadata?.access_period || null,
       })
     } else if (user) {
       const curSlug = user.subscription?.plan_slug || 'free-trial'
@@ -305,6 +275,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
         reference: '',
         notes: '',
         paymentRowId: null,
+        accessPeriod: null,
       })
     } else {
       setGrant({
@@ -317,6 +288,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
         reference: '',
         notes: '',
         paymentRowId: null,
+        accessPeriod: null,
       })
     }
     setShowGrantModal(true)
@@ -330,7 +302,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
       : null
     const start =
       grant.startMode === 'extend' && curEnd && curEnd > new Date() ? curEnd : new Date()
-    return computePeriodEnd(grant.planSlug, start)
+    return computePeriodEnd(grant.planSlug, start, grant.accessPeriod)
   }
 
   const handleGrant = async (e: React.FormEvent) => {
@@ -351,6 +323,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
         reference: grant.reference,
         notes: grant.notes,
         paymentRowId: grant.paymentRowId || undefined,
+        accessPeriod: grant.accessPeriod,
       })
       toast.success(
         `${grant.userName || 'Subscriber'} activated on the ${grant.planSlug} plan until ${fmtDate(
@@ -446,7 +419,10 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
     const daysLeft = mySubscription?.days_remaining ?? 0
 
     // Progress across the plan's full length
-    const periodDays = mySubscription?.plan_slug === 'annual' ? 365 : 90
+    const periodDays = Math.max(
+      1,
+      (new Date(endDate || 0).getTime() - new Date(startDate || 0).getTime()) / 86400000
+    )
     const progress = mySubscription && isActive ? Math.min(100, (daysLeft / periodDays) * 100) : 0
 
     return (
@@ -486,7 +462,9 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                     Account Email: <strong className="text-[var(--text-secondary)]">{profile?.email}</strong>
                     {mySubscription && !mySubscription.has_no_plan && (
                       <span className="block mt-0.5 text-[10px]">
-                        Activated manually by the Zonal Edge team after payment verification.
+                        {mySubscription.plan_slug === 'free-access'
+                          ? 'Started with a coupon code.'
+                          : 'Activated manually by the Zonal Edge team after payment verification.'}
                       </span>
                     )}
                   </p>
@@ -612,7 +590,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               {
                 n: 1,
                 title: 'Pay by UPI',
-                body: 'Choose a plan below and scan the QR code with any UPI app.',
+                body: 'Choose a plan below and scan the QR code with any UPI app. Have a coupon code? Enter it there.',
               },
               {
                 n: 2,
@@ -824,7 +802,14 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <h3 className="text-base font-bold text-white">Pay for {requestPlan.name}</h3>
                 </div>
 
-                <PaymentPanel initialPlan={requestPlan.slug} onSubmitted={() => void loadClientData()} />
+                <PaymentPanel
+                  initialPlan={requestPlan.slug}
+                  onSubmitted={() => void loadClientData()}
+                  onActivated={() => {
+                    setRequestPlan(null)
+                    void loadClientData()
+                  }}
+                />
                 <button
                   type="button"
                   onClick={() => setRequestPlan(null)}
@@ -846,7 +831,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const pendingRequests = adminPayments.filter((p) => p.status === 'created')
   const settledPayments = adminPayments.filter((p) => p.status !== 'created')
   const paidActiveCount = subscribers.filter(
-    (s) => s.subscription && s.subscription.effective_status === 'active'
+    (s) => s.subscription && s.subscription.effective_status === 'active' && Number(s.subscription.price) > 0
   ).length
   const trialsCount = subscribers.filter((s) => !s.subscription).length
   const expiringSoon = subscribers.filter(
@@ -866,7 +851,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
     },
     { id: 'payments', label: 'Payments History' },
     { id: 'payment-details', label: 'Payment Details' },
-    { id: 'coupon-management', label: 'Coupon management' },
+    { id: 'coupon-management', label: 'Coupon Codes' },
   ]
 
   return (
@@ -1183,7 +1168,16 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                             <div className="font-mono text-[10px] text-[var(--text-muted)]">{r.profiles?.phone}</div>
                           </td>
                           <td className="p-3 font-semibold text-[var(--text-primary)]">{r.metadata?.plan_name || '—'}</td>
-                          <td className="p-3 font-mono">₹{Number(r.amount).toLocaleString('en-IN')}</td>
+                          <td className="p-3 font-mono">
+                            ₹{Number(r.amount).toLocaleString('en-IN')}
+                            {r.metadata?.coupon_code && (
+                              <div className="font-sans text-[10px] text-emerald-400 mt-0.5">
+                                {r.metadata.coupon_code}
+                                {r.metadata.original_price ? ` (was ₹${Number(r.metadata.original_price).toLocaleString('en-IN')})` : ''}
+                                {r.metadata.access_period ? ` · ${periodLabel(r.metadata.access_period)}` : ''}
+                              </div>
+                            )}
+                          </td>
                           <td className="p-3">
                             <div>{r.metadata?.method || '—'}</div>
                             {r.metadata?.reference && (
@@ -1288,7 +1282,16 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                             </div>
                           </td>
                           <td className="p-3">{p.metadata?.plan_name || '—'}</td>
-                          <td className="p-3 font-mono">₹{Number(p.amount).toLocaleString('en-IN')}</td>
+                          <td className="p-3 font-mono">
+                            ₹{Number(p.amount).toLocaleString('en-IN')}
+                            {p.metadata?.coupon_code && (
+                              <div className="font-sans text-[10px] text-emerald-400 mt-0.5">
+                                {p.metadata.coupon_code}
+                                {p.metadata.original_price ? ` (was ₹${Number(p.metadata.original_price).toLocaleString('en-IN')})` : ''}
+                                {p.metadata.access_period ? ` · ${periodLabel(p.metadata.access_period)}` : ''}
+                              </div>
+                            )}
+                          </td>
                           <td className="p-3">
                             <div>{p.metadata?.method || '—'}</div>
                             {p.metadata?.reference && (
@@ -1326,84 +1329,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
           {activeSubTab === 'payment-details' && <PaymentSettingsForm />}
 
           {/* -------------------------------------------------------- COUPON MANAGEMENT */}
-          {activeSubTab === 'coupon-management' && (
-            <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 pb-4 border-b border-[var(--border-subtle)]">
-                <div>
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">Promotional Coupons</h3>
-                  <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                    Create and manage coupon discounts (applied manually when you grant a plan).
-                  </p>
-                </div>
-
-                <form onSubmit={handleAddCoupon} className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    placeholder="CODE"
-                    value={newCouponCode}
-                    onChange={(e) => setNewCouponCode(e.target.value)}
-                    className="w-24 px-2 py-1 rounded border text-xs bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)]"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Discount (e.g. 20%)"
-                    value={newCouponDiscount}
-                    onChange={(e) => setNewCouponDiscount(e.target.value)}
-                    className="w-32 px-2 py-1 rounded border text-xs bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)]"
-                  />
-                  <button
-                    type="submit"
-                    className="px-3 py-1 rounded bg-[var(--accent-indigo)] text-white text-xs font-semibold hover:brightness-110 flex items-center gap-1"
-                  >
-                    <Plus size={12} /> Add
-                  </button>
-                </form>
-              </div>
-
-              <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                <table className="w-full text-left text-xs bg-[var(--bg-tertiary)]">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
-                      <th className="p-3">Coupon Code</th>
-                      <th className="p-3">Discount</th>
-                      <th className="p-3">Type</th>
-                      <th className="p-3">Status</th>
-                      <th className="p-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {coupons.map((coupon) => (
-                      <tr key={coupon.code} className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                        <td className="p-3 font-mono font-bold text-[var(--text-primary)]">{coupon.code}</td>
-                        <td className="p-3 font-mono">{coupon.discount}</td>
-                        <td className="p-3">{coupon.type}</td>
-                        <td className="p-3">
-                          <button
-                            onClick={() => handleToggleCouponStatus(coupon.code)}
-                            className={`px-2 py-0.5 rounded text-[9px] font-bold ${
-                              coupon.status === 'Active'
-                                ? 'bg-emerald-500/10 text-emerald-400'
-                                : 'bg-rose-500/10 text-rose-400'
-                            }`}
-                          >
-                            {coupon.status}
-                          </button>
-                        </td>
-                        <td className="p-3 text-right">
-                          <button
-                            onClick={() => handleDeleteCoupon(coupon.code)}
-                            className="text-rose-400 hover:text-rose-300 p-1"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+          {activeSubTab === 'coupon-management' && <CouponManager />}
         </motion.div>
       </AnimatePresence>
 
@@ -1459,7 +1385,12 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <select
                     value={grant.planSlug}
                     onChange={(e) =>
-                      setGrant((g) => ({ ...g, planSlug: e.target.value, amount: String(planPrice(e.target.value)) }))
+                      setGrant((g) => ({
+                        ...g,
+                        planSlug: e.target.value,
+                        amount: String(planPrice(e.target.value)),
+                        accessPeriod: null,
+                      }))
                     }
                     className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
                   >
@@ -1498,6 +1429,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   </div>
                   <p className="text-[10px] text-emerald-300 font-mono pt-1">
                     New expiry: {fmtDate(grantPreviewEnd().toISOString())}
+                    {grant.accessPeriod && ` (coupon gives ${periodLabel(grant.accessPeriod)})`}
                   </p>
                 </div>
 

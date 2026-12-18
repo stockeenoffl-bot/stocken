@@ -58,7 +58,13 @@ export const paymentService = {
     if (!data?.length) throw new Error('Could not save. Run supabase_self_signup_payments.sql and sign in as admin.')
   },
 
-  async submitRequest(opts: { planSlug: string; utr: string; proof: File; note: string }): Promise<void> {
+  async submitRequest(opts: {
+    planSlug: string
+    utr: string
+    proof: File
+    note: string
+    couponCode?: string
+  }): Promise<void> {
     const { data: sessionData } = await supabase.auth.getSession()
     const session = sessionData.session
     if (!session) throw new Error('Please sign in again.')
@@ -75,6 +81,7 @@ export const paymentService = {
       p_utr: opts.utr,
       p_proof_path: path,
       p_note: opts.note || null,
+      p_coupon_code: opts.couponCode || null,
     })
     if (error) throw new Error(error.message)
 

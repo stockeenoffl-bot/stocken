@@ -5,6 +5,7 @@ import { ArrowLeft, Eye, EyeOff, Loader2, MailCheck, MessageCircle } from 'lucid
 import { supabase } from '@/lib/supabase'
 import { COMPLIANCE_PLANS, MANUAL_PAYMENT } from '@/services/subscriptionService'
 import { selectedPlan } from '@/services/paymentService'
+import { normaliseCode, selectedCoupon } from '@/services/couponService'
 
 const inputCls =
   'w-full px-3.5 py-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] text-[var(--text-primary)] text-sm focus:outline-none focus:border-[var(--accent-indigo)]'
@@ -26,6 +27,7 @@ export default function Register() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const plan = COMPLIANCE_PLANS.find((p) => p.slug === params.get('plan'))
+  const coupon = normaliseCode(params.get('code') || '').slice(0, 30)
 
   const [form, setForm] = useState({ name: '', phone: '', email: '', password: '' })
   const [agreed, setAgreed] = useState(false)
@@ -52,6 +54,7 @@ export default function Register() {
     setLoading(true)
     try {
       if (plan) selectedPlan.set(plan.slug)
+      if (coupon) selectedCoupon.set(coupon)
       const email = form.email.trim().toLowerCase()
       const { data, error: signUpError } = await supabase.auth.signUp({
         email,
@@ -98,8 +101,15 @@ export default function Register() {
           <p className="text-xs text-[var(--text-muted)] mt-1.5">
             {plan
               ? `${plan.name} · ₹${plan.price.toLocaleString('en-IN')} / ${plan.billing_interval}`
-              : 'Next, choose a plan and pay by UPI'}
+              : coupon
+                ? 'Create your account to use your code'
+                : 'Next, choose a plan and pay by UPI'}
           </p>
+          {coupon && (
+            <p className="inline-block mt-3 px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-300">
+              Code <strong className="font-mono">{coupon}</strong> will be applied in the next step
+            </p>
+          )}
         </div>
 
         {confirmEmail ? (
@@ -209,7 +219,7 @@ export default function Register() {
               className="w-full py-2.5 rounded-lg bg-[var(--accent-indigo)] text-white text-sm font-semibold hover:brightness-110 flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {loading && <Loader2 className="animate-spin" size={16} />}
-              {loading ? 'Creating account...' : 'Continue to payment'}
+              {loading ? 'Creating account...' : coupon ? 'Continue' : 'Continue to payment'}
             </button>
 
             <p className="text-center text-xs text-[var(--text-muted)]">

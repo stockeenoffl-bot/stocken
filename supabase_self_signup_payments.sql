@@ -4,6 +4,8 @@
 -- Requires: supabase_schema.sql, supabase_live_sync.sql, supabase_schema_oi.sql,
 --           supabase_auth_launch_fix.sql (all already applied on the live project).
 --
+-- If you ever run this file again, run supabase_coupons.sql again after it.
+--
 --  1. payment_settings            your UPI ID, edited from the Billing page
 --  2. payment-proofs bucket       private storage for payment screenshots
 --  3. submit_payment_request()    the only way a customer can create a request;
