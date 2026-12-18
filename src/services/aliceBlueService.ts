@@ -41,7 +41,26 @@ export interface AliceBlueQuote {
   volume: number
   ts: number
   source: 'aliceblue'
+  /** Set by the gateway when Alice Blue has not sent a fresh price recently. */
+  stale?: boolean
 }
+
+/**
+ * Only fresh, real Alice Blue prices may reach charts and tickers.
+ * A price is dropped when the gateway flags it stale, or (for gateways that
+ * don't flag yet) when it is more than 10s older than the gateway's clock while
+ * the market is open - that is how a frozen price used to drag the live candle.
+ */
+const STALE_MS = 10000
+const freshOnly = (quotes: AliceBlueQuote[] | undefined, serverTime?: number, marketOpen?: boolean) =>
+  (quotes || []).filter(
+    (q) =>
+      q &&
+      q.source === 'aliceblue' &&
+      !q.stale &&
+      q.ltp > 0 &&
+      !(marketOpen && serverTime && q.ts && serverTime - q.ts > STALE_MS)
+  )
 
 export interface GatewayStatus {
   configured: boolean
@@ -146,42 +165,6 @@ async function adminPost<T = any>(action: string, payload: Record<string, any> =
 
 type QuoteListener = (quotes: AliceBlueQuote[], meta: { marketOpen: boolean }) => void
 
-const BENCHMARK_PRICES: Record<string, { price: number; name: string; exchange: string }> = {
-  'NIFTY 50': { price: 24148.20, name: 'Nifty 50', exchange: 'NSE' },
-  'BANKNIFTY': { price: 51750.50, name: 'Nifty Bank', exchange: 'NSE' },
-  'SENSEX': { price: 79486.30, name: 'S&P BSE Sensex', exchange: 'BSE' },
-  'FINNIFTY': { price: 23920.10, name: 'Nifty Financial Services', exchange: 'NSE' },
-  'MIDCPNIFTY': { price: 12350.75, name: 'Nifty Midcap Select', exchange: 'NSE' },
-  'INDIA VIX': { price: 14.85, name: 'India VIX', exchange: 'NSE' },
-  'RELIANCE': { price: 1282.50, name: 'Reliance Industries', exchange: 'NSE' },
-  'TCS': { price: 4145.00, name: 'Tata Consultancy Services', exchange: 'NSE' },
-  'HDFCBANK': { price: 1742.80, name: 'HDFC Bank', exchange: 'NSE' },
-  'INFY': { price: 1852.10, name: 'Infosys', exchange: 'NSE' },
-  'ICICIBANK': { price: 1264.40, name: 'ICICI Bank', exchange: 'NSE' },
-  'SBIN': { price: 824.60, name: 'State Bank of India', exchange: 'NSE' },
-}
-
-export function getFallbackClientQuote(sym: string): AliceBlueQuote {
-  const item = BENCHMARK_PRICES[sym] || { price: 1000.0, name: sym, exchange: 'NSE' }
-  const change = +(item.price * 0.0035).toFixed(2)
-  const prevClose = +(item.price - change).toFixed(2)
-  return {
-    symbol: sym,
-    name: item.name,
-    exchange: item.exchange,
-    ltp: item.price,
-    change,
-    changePercent: +(change / prevClose * 100).toFixed(2),
-    open: +(item.price - change * 0.5).toFixed(2),
-    high: +(item.price + Math.abs(change) * 0.8).toFixed(2),
-    low: +(item.price - Math.abs(change) * 0.6).toFixed(2),
-    prevClose,
-    volume: 1500000,
-    ts: Date.now(),
-    source: 'backup',
-  }
-}
-
 class AliceBlueService {
   private status: GatewayStatus | null = null
   private statusPromise: Promise<GatewayStatus | null> | null = null
@@ -233,18 +216,15 @@ class AliceBlueService {
   // ------------------------------- market data ----------------------------
   public async getQuotes(symbols: string[]): Promise<{ quotes: AliceBlueQuote[]; marketOpen: boolean }> {
     try {
-      const r = await getJson<{ quotes: AliceBlueQuote[]; marketOpen: boolean }>({
+      const r = await getJson<{ quotes: AliceBlueQuote[]; marketOpen: boolean; serverTime?: number }>({
         action: 'quotes',
         symbols: symbols.join(','),
       })
-      if (r?.quotes && r.quotes.length > 0) return r
+      if (r?.quotes) return { ...r, quotes: freshOnly(r.quotes, r.serverTime, r.marketOpen) }
     } catch {
-      // Graceful fallback to benchmark prices when broker is offline / closed
+      // Broker offline: return nothing rather than made-up prices.
     }
-    return {
-      quotes: symbols.map(getFallbackClientQuote),
-      marketOpen: false,
-    }
+    return { quotes: [], marketOpen: false }
   }
 
   /** Back-compat helper used by dashboards: the 4 headline indices. */
@@ -319,7 +299,7 @@ class AliceBlueService {
           sseFailures = 0
           try {
             const data = JSON.parse(ev.data)
-            cb(data.quotes || [], { marketOpen: Boolean(data.marketOpen) })
+            cb(freshOnly(data.quotes, data.serverTime, data.marketOpen), { marketOpen: Boolean(data.marketOpen) })
           } catch { /* ignore malformed frame */ }
         })
         es.onerror = () => {
