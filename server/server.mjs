@@ -687,7 +687,7 @@ function liveBarsFor(inst) {
 // Protocol (Alice Blue API docs > Websocket):
 //   1. POST /open-api/od/v1/profile/invalidateWsSess  {source:'API', userId}
 //   2. POST /open-api/od/v1/profile/createWsSess      {source:'API', userId}
-//   3. connect wss://ws1.aliceblueonline.com/NorenWS and send
+//   3. connect wss://ws1.aliceblueonline.com/NorenWS/ (trailing slash matters: without it nginx 301-redirects and the socket drops with 1006) and send
 //      {susertoken: sha256(sha256(session)), t:'c', actid: userId+'_API', uid: userId+'_API', source:'API'}
 //      -> {"t":"cf","k":"OK"} (or "failed")
 //   4. subscribe {"k":"NSE|26000#BSE|1","t":"t"} -> "tk" acknowledgement, then
@@ -695,7 +695,7 @@ function liveBarsFor(inst) {
 //   5. heartbeat {"k":"","t":"h"} every 50s (no reply).
 // Tick fields are strings: lp = last price, c = previous close, o/h/l, v = volume,
 // pc = % change, ft = feed time (unix seconds).
-const ALICE_WS_URL = process.env.ALICE_WS_URL || 'wss://ws1.aliceblueonline.com/NorenWS'
+const ALICE_WS_URL = process.env.ALICE_WS_URL || 'wss://ws1.aliceblueonline.com/NorenWS/'
 const FEED_SILENCE_MS = 30000 // market open + no message this long = reconnect
 const FEED_HEALTHY_MS = 20000 // a message within this window = feed is healthy
 
