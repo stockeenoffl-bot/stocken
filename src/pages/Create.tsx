@@ -1,1054 +1,565 @@
-import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import {
-  Calendar,
-  TrendingUp,
-  TrendingDown,
-  Minus,
-  Plus,
-  Save,
-  Trash2,
-  Send,
-  HelpCircle,
-  CheckCircle2,
-  Radio,
-  Clock,
-  UserCheck,
-  ChevronDown,
-  Zap,
-} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Loader2, X } from 'lucide-react'
+import { toast } from 'sonner'
 import LiveChart from '@/components/charts/LiveChart'
-import type { ChartDrawing } from '@/types/chart'
-import type { RangeKey, Timeframe } from '@/lib/candles'
-import { useAnalysis } from '@/contexts/AnalysisContext'
+import PriceNow, { type LiveQuote } from '@/components/PriceNow'
 import { useAuth } from '@/contexts/AuthContext'
 import { useMarket } from '@/contexts/MarketContext'
+import { useLiveMarket } from '@/hooks/useLiveMarket'
+import type { RangeKey, Timeframe } from '@/lib/candles'
+import { LEVEL, MAX_ZONES, hi, levelName, lo, publishedLevels, px, rangeText, type ChartLevel, type LevelType } from '@/lib/levels'
 import { analysisService } from '@/services/analysisService'
-import { broadcastSyncService } from '@/services/broadcastSyncService'
-import { toast } from 'sonner'
+import { broadcastSyncService, type LiveMarketData } from '@/services/broadcastSyncService'
+import type { ChartDrawing } from '@/types/chart'
 
-const container = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { staggerChildren: 0.04 } },
+type Bias = LiveMarketData['bias']
+
+/** Everything the admin writes for one market. */
+interface Plan {
+  levels: ChartLevel[]
+  invalidation: number
+  bias: Bias
+  line: string
+  notes: string
+  drawings: ChartDrawing[]
 }
 
-const item = {
-  hidden: { opacity: 0, y: 10 },
-  show: { opacity: 1, y: 0 },
+const EMPTY: Plan = { levels: [], invalidation: 0, bias: 'neutral', line: '', notes: '', drawings: [] }
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const num = (v: string) => Math.max(0, Number(v) || 0)
+
+/** The plan members see now. */
+function livePlan(d: LiveMarketData): Plan {
+  if (!d.published) return EMPTY
+  const { levels, invalidation } = publishedLevels(d)
+  return { levels, invalidation: invalidation ?? 0, bias: d.bias, line: d.biasStatement || '', notes: d.notes || '', drawings: d.drawings || [] }
 }
 
+// Unpublished work survives a closed tab, as long as nobody published in between
+const draftKey = (market: string) => `zonal_edge_draft:${market}`
+function readDraft(market: string, base: number): Plan | null {
+  try {
+    const d = JSON.parse(localStorage.getItem(draftKey(market)) || 'null')
+    return d && d.base === base ? { ...EMPTY, ...d.plan } : null
+  } catch {
+    return null
+  }
+}
+
+const DRAWING: Record<ChartDrawing['type'], string> = {
+  line: 'Trend line',
+  arrow: 'Arrow',
+  hline: 'Horizontal line',
+  zone: 'Box',
+  fib: 'Fibonacci levels',
+  text: 'Text',
+}
+const PHRASES = [
+  ['Liquidity sweep', 'Price took liquidity below the last swing low and came back.'],
+  ['Strong rejection', 'Sellers rejected this area with strong candles.'],
+  ['Structure break', 'Price broke the last high, so structure turned up.'],
+  ['Wait for retest', 'Wait for price to come back and test the zone.'],
+]
+const BIASES: { key: Bias; name: string }[] = [
+  { key: 'bullish', name: 'Bullish' },
+  { key: 'neutral', name: 'Neutral' },
+  { key: 'bearish', name: 'Bearish' },
+]
+const biasName = (b: Bias) => BIASES.find((q) => q.key === b)?.name ?? b
+
+function describe(next: Plan, live: Plan): string[] {
+  const out: string[] = []
+  for (const z of next.levels) {
+    const old = live.levels.find((q) => q.id === z.id)
+    if (!old) out.push(`New: ${LEVEL[z.type].name} ${rangeText(z)}`)
+    else if (old.from !== z.from || old.to !== z.to) out.push(`Moved: ${LEVEL[z.type].name} ${rangeText(z)}`)
+  }
+  for (const z of live.levels) if (!next.levels.some((q) => q.id === z.id)) out.push(`Removed: ${LEVEL[z.type].name} ${rangeText(z)}`)
+  const name = (d: ChartDrawing) => `${DRAWING[d.type]}${d.label || d.text ? ` “${d.label || d.text}”` : ''}`
+  for (const d of next.drawings) {
+    const old = live.drawings.find((q) => q.id === d.id)
+    if (!old) out.push(`New drawing: ${name(d)}`)
+    else if (!same(old, d)) out.push(`Changed drawing: ${name(d)}`)
+  }
+  for (const d of live.drawings) if (!next.drawings.some((q) => q.id === d.id)) out.push(`Removed drawing: ${name(d)}`)
+  if (next.invalidation !== live.invalidation) out.push(next.invalidation ? `Invalidation is now ${px(next.invalidation)}` : 'Invalidation removed')
+  if (next.bias !== live.bias) out.push(`View is now ${biasName(next.bias)}`)
+  if (next.line !== live.line) out.push(next.line ? `First line: ${next.line}` : 'First line removed')
+  if (next.notes !== live.notes) out.push(next.notes ? 'Explanation updated' : 'Explanation removed')
+  return out
+}
+
+function warnings(p: Plan, price: number | null): string[] {
+  const out: string[] = []
+  for (const z of p.levels) {
+    if (!(z.from > 0 && z.to > 0)) out.push(`${LEVEL[z.type].name} has an empty price. Members will not see it.`)
+    else if (price && (Math.abs(z.from - price) > price * 0.03 || Math.abs(z.to - price) > price * 0.03))
+      out.push(`${LEVEL[z.type].name} ${rangeText(z)} is far from the current price. Check for a typing mistake.`)
+  }
+  if (price && p.invalidation) {
+    if (Math.abs(p.invalidation - price) > price * 0.05) out.push('Invalidation is far from the current price. Check for a typing mistake.')
+    else if (p.bias === 'bullish' && p.invalidation > price) out.push('Invalidation is above the price, but the view is bullish.')
+    else if (p.bias === 'bearish' && p.invalidation < price) out.push('Invalidation is below the price, but the view is bearish.')
+  }
+  return out
+}
+
+/** "bull 24100 24150, inv 24060" typed in one go. */
+function parseQuick(text: string, levels: ChartLevel[]): { levels: ChartLevel[]; invalidation: number | null; count: number } | string {
+  const next = [...levels]
+  let invalidation: number | null = null
+  let count = 0
+  for (const part of text.split(/[,;\n]+/).map((t) => t.trim().toLowerCase()).filter(Boolean)) {
+    const m = /^(bull|bear|liq|inv)[a-z]*\s+(\d+(?:\.\d+)?)(?:\s*(?:-|–|to|\s)\s*(\d+(?:\.\d+)?))?$/.exec(part)
+    if (!m || (m[1] !== 'inv' && !m[3])) return `Could not read “${part}”. Try: bull 24100 24150`
+    if (m[1] === 'inv') invalidation = Number(m[2])
+    else {
+      const type = m[1] as LevelType
+      const z = { id: `z${Date.now()}${count}`, type, from: Math.min(+m[2], +m[3]), to: Math.max(+m[2], +m[3]) }
+      if (next.filter((q) => q.type === type).length >= MAX_ZONES[type]) {
+        if (type !== 'liq') return `You can have ${MAX_ZONES[type]} ${LEVEL[type].short.toLowerCase()} zones. Remove one first.`
+        next.splice(next.findIndex((q) => q.type === 'liq'), 1)
+      }
+      next.push(z)
+    }
+    count++
+  }
+  return { levels: next, invalidation, count }
+}
+
+const ORDER: Record<LevelType, number> = { bear: 0, liq: 1, bull: 2 }
+const TABS = ['Levels', 'View', 'Explanation'] as const
+
+/** Admin and editor page: mark zones on the chart, write the view, review, publish. */
 export default function Create() {
-  const { analysis, setAnalysis } = useAnalysis()
   const { profile } = useAuth()
-  const { market: globalMarket, setMarket: setGlobalMarket } = useMarket()
+  const { market, setMarket } = useMarket()
+  const { data, ready } = useLiveMarket(market)
 
-  // Primary market selection matching Screenshot 2: NIFTY 50 vs SENSEX
-  const [selectedMarket, setSelectedMarket] = useState<'NIFTY 50' | 'SENSEX'>(
-    globalMarket === 'SENSEX' ? 'SENSEX' : 'NIFTY 50'
-  )
-  const [analysisDate, setAnalysisDate] = useState(() =>
-    new Date().toLocaleDateString('en-GB', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    })
-  )
-  const [isSaving, setIsSaving] = useState(false)
-  const [showAdditionalZone, setShowAdditionalZone] = useState(false)
-  const [customDrawings, setCustomDrawings] = useState<ChartDrawing[]>([])
-  const [chartView, setChartView] = useState<{ timeframe: Timeframe; range: RangeKey }>({ timeframe: '15m', range: '1W' })
-  const [hydratedFor, setHydratedFor] = useState<string | null>(null)
+  const [plan, setPlan] = useState<Plan>(() => livePlan(data))
+  const [past, setPast] = useState<Plan[]>([])
+  const [future, setFuture] = useState<Plan[]>([])
+  const [quote, setQuote] = useState<LiveQuote | null>(null)
+  const [hot, setHot] = useState<string | null>(null)
+  const [tab, setTab] = useState<(typeof TABS)[number]>('Levels')
+  const [quick, setQuick] = useState('')
+  const [quickError, setQuickError] = useState('')
+  const [reviewing, setReviewing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [sweep, setSweep] = useState(0)
+  const [view, setView] = useState<{ timeframe: Timeframe; range: RangeKey } | null>(null)
 
-  // Sync with global market toggle in TopHeader
+  const planRef = useRef(plan)
+  planRef.current = plan
+  const typing = useRef('')
+  const base = useRef({ market: '', updated: -1, plan: EMPTY })
+
+  const live = livePlan(data)
+  const changes = describe(plan, live)
+  const dirty = changes.length > 0
+  const price = quote?.q.ltp ?? null
+
+  // Load the published plan, and follow it when someone else publishes
   useEffect(() => {
-    if (globalMarket && (globalMarket === 'NIFTY 50' || globalMarket === 'SENSEX') && globalMarket !== selectedMarket) {
-      setSelectedMarket(globalMarket)
-      setHydratedFor(null)
-    }
-  }, [globalMarket])
-
-  // Last publication tracking
-  const [lastPublishedInfo, setLastPublishedInfo] = useState<{
-    time: string
-    author: string
-    market: string
-  } | null>(() => {
-    try {
-      const saved = localStorage.getItem('zonal_edge_last_published_info')
-      return saved ? JSON.parse(saved) : null
-    } catch {
-      return null
-    }
-  })
-
-  // Format current date & time in IST
-  const getISTFormattedTime = () => {
-    const d = new Date()
-    return d.toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    }) + ', ' + d.toLocaleTimeString('en-IN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: true,
-    }) + ' IST'
-  }
-
-  // Publisher details
-  const publisherName = profile?.full_name || 'Barath'
-  const publisherRole = 'Super Admin'
-
-  const PRESETS: Record<string, Partial<typeof analysis>> = {
-    'NIFTY 50': {
-      bullishZone: { from: 24050, to: 24150 },
-      bullishZone2: { from: 0, to: 0 },
-      bullishZone3: { from: 0, to: 0 },
-      bearishZone: { from: 24420, to: 24520 },
-      bearishZone2: { from: 0, to: 0 },
-      bearishZone3: { from: 0, to: 0 },
-      liquidityZone: { from: 24200, to: 24280 },
-      biasStatement: 'Bullish above 24,220',
-      invalidationLevel: 24100,
-    },
-    SENSEX: {
-      bullishZone: { from: 79050, to: 79200 },
-      bullishZone2: { from: 0, to: 0 },
-      bullishZone3: { from: 0, to: 0 },
-      bearishZone: { from: 79650, to: 79800 },
-      bearishZone2: { from: 0, to: 0 },
-      bearishZone3: { from: 0, to: 0 },
-      liquidityZone: { from: 79350, to: 79500 },
-      biasStatement: 'Bullish above 79,250',
-      invalidationLevel: 78950,
-    },
-  }
-
-  /** Load what is currently LIVE for this market so the admin edits the real thing. */
-  const hydrateFromLive = (market: 'NIFTY 50' | 'SENSEX') => {
-    const live = broadcastSyncService.getMarketData(market)
-    if (live.published) {
-      const cap = (b: string) => (b.charAt(0).toUpperCase() + b.slice(1)) as 'Bullish' | 'Bearish' | 'Neutral'
-      setAnalysis({
-        ...analysis,
-        bullishZone: live.bullishZone || (live.bullishZones?.[0]) || live.supportZone || { from: 0, to: 0 },
-        bullishZone2: live.bullishZone2 || (live.bullishZones?.[1]) || { from: 0, to: 0 },
-        bullishZone3: live.bullishZone3 || (live.bullishZones?.[2]) || { from: 0, to: 0 },
-        bearishZone: live.bearishZone || (live.bearishZones?.[0]) || live.resistanceZone || { from: 0, to: 0 },
-        bearishZone2: live.bearishZone2 || (live.bearishZones?.[1]) || { from: 0, to: 0 },
-        bearishZone3: live.bearishZone3 || (live.bearishZones?.[2]) || { from: 0, to: 0 },
-        liquidityZone: live.liquidityZone || { from: 0, to: 0 },
-        overallBias: cap(live.bias),
-        biasStatement: live.biasStatement || '',
-        invalidationLevel: Number(live.invalidationLevel) || 0,
-        sessions: live.sessions || analysis.sessions,
-        notes: live.notes || '',
-      })
-      setCustomDrawings(live.drawings || [])
-      setChartView({ timeframe: live.chartTimeframe || '15m', range: live.chartRange || '1W' })
-    } else {
-      setAnalysis({ ...analysis, ...(PRESETS[market] as any) })
-      setCustomDrawings([])
-    }
-    setHydratedFor(market)
-  }
-
-  // Once the database state has arrived, start from the currently published analysis
-  useEffect(() => {
-    if (hydratedFor === selectedMarket) return
-    if (broadcastSyncService.isReady()) {
-      hydrateFromLive(selectedMarket)
+    if (!ready) return
+    const b = base.current
+    if (b.market === market && b.updated === data.lastUpdated) return
+    const now = livePlan(data)
+    const switched = b.market !== market
+    const edited = !switched && !same(planRef.current, b.plan) && !same(planRef.current, now)
+    base.current = { market, updated: data.lastUpdated, plan: now }
+    if (edited) {
+      toast.warning('Someone published new levels. Your changes are still here, check them before you publish.', { duration: 8000 })
       return
     }
-    const unsub = broadcastSyncService.subscribe(() => {
-      if (broadcastSyncService.isReady()) {
-        unsub()
-        hydrateFromLive(selectedMarket)
-      }
-    })
-    return unsub
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedMarket, hydratedFor])
+    const draft = switched ? readDraft(market, data.lastUpdated) : null
+    if (draft && !same(draft, now)) toast.info('Your unpublished changes are back.')
+    setPlan(draft || now)
+    setPast([])
+    setFuture([])
+    if (switched) setView(null)
+  }, [ready, market, data])
 
-  const handleMarketChange = (market: 'NIFTY 50' | 'SENSEX') => {
-    setSelectedMarket(market)
-    setGlobalMarket(market)
-    setHydratedFor(null)
+  useEffect(() => {
+    const b = base.current
+    if (b.market !== market) return
+    if (same(plan, b.plan)) localStorage.removeItem(draftKey(market))
+    else localStorage.setItem(draftKey(market), JSON.stringify({ base: b.updated, plan }))
+  }, [plan, market])
+
+  useEffect(() => setQuote(null), [market])
+
+  // ---------------------------------------------------------------- editing
+  /** Keep an undo step. Typing in one field counts as one step. */
+  const begin = (field = '') => {
+    if (field && typing.current === field) return
+    typing.current = field
+    const snapshot = planRef.current
+    setPast((p) => [...p.slice(-60), snapshot])
+    setFuture([])
+  }
+  const edit = (patch: Partial<Plan>, field = '') => {
+    begin(field)
+    setPlan((p) => ({ ...p, ...patch }))
+  }
+  const undo = () => {
+    if (!past.length) return
+    typing.current = ''
+    setFuture((f) => [...f, plan])
+    setPlan(past[past.length - 1])
+    setPast((p) => p.slice(0, -1))
+  }
+  const redo = () => {
+    if (!future.length) return
+    typing.current = ''
+    setPast((p) => [...p, plan])
+    setPlan(future[future.length - 1])
+    setFuture((f) => f.slice(0, -1))
+  }
+  const setZone = (id: string, patch: Partial<ChartLevel>, field: string) =>
+    edit({ levels: plan.levels.map((z) => (z.id === id ? { ...z, ...patch } : z)) }, id + field)
+
+  const addQuick = () => {
+    if (!quick.trim()) return
+    const r = parseQuick(quick, plan.levels)
+    if (typeof r === 'string') return setQuickError(r)
+    edit({ levels: r.levels, ...(r.invalidation === null ? {} : { invalidation: r.invalidation }) })
+    setQuick('')
+    toast.success(r.count === 1 ? '1 level added' : `${r.count} levels added`)
   }
 
-  // Clear all handler
-  const handleClearAll = () => {
-    if (window.confirm('Are you sure you want to reset all analysis fields to empty?')) {
-      setAnalysis({
-        bullishZone: { from: 0, to: 0 },
-        bullishZone2: { from: 0, to: 0 },
-        bullishZone3: { from: 0, to: 0 },
-        bearishZone: { from: 0, to: 0 },
-        bearishZone2: { from: 0, to: 0 },
-        bearishZone3: { from: 0, to: 0 },
-        liquidityZone: { from: 0, to: 0 },
-        overallBias: 'Neutral',
-        biasStatement: '',
-        invalidationLevel: 0,
-        sessions: { asian: 'Neutral', london: 'Neutral', newYork: 'Neutral' },
-        notes: '',
-      })
-      setCustomDrawings([])
-      toast.info('Analysis cleared.')
-    }
-  }
+  const bulls = plan.levels.filter((z) => z.type === 'bull' && hi(z) > 0)
+  const bears = plan.levels.filter((z) => z.type === 'bear' && lo(z) > 0)
+  const suggestion =
+    plan.bias === 'neutral'
+      ? 'Wait for a clear break of either zone'
+      : plan.bias === 'bullish'
+        ? bulls.length
+          ? `Bullish above ${px(Math.max(...bulls.map(hi)))}`
+          : ''
+        : bears.length
+          ? `Bearish below ${px(Math.min(...bears.map(lo)))}`
+          : ''
 
-  // Save / Publish Handler
-  const handleSave = async (status: 'draft' | 'published') => {
-    setIsSaving(true)
-    const formattedTimestamp = getISTFormattedTime()
-
+  // ---------------------------------------------------------------- publish
+  const publish = async () => {
+    setSaving(true)
+    const author = profile?.full_name || profile?.email?.split('@')[0] || 'Zonal Edge'
+    const role = profile?.role === 'editor' || profile?.role === 'analyst' ? 'Editor' : 'Admin'
+    const at = `${new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} IST`
+    const none = { from: 0, to: 0 }
+    const zones = (type: LevelType) => plan.levels.filter((z) => z.type === type && lo(z) > 0).map((z) => ({ from: lo(z), to: hi(z) }))
+    const bull = zones('bull')
+    const bear = zones('bear')
+    const line = plan.line.trim()
+    const notes = plan.notes.trim()
     try {
-      const allBullish = [
-        analysis.bullishZone,
-        analysis.bullishZone2 || { from: 0, to: 0 },
-        analysis.bullishZone3 || { from: 0, to: 0 },
-      ]
-      const validBullish = allBullish.filter((z) => z && z.from > 0 && z.to > 0)
+      const saved = await broadcastSyncService.broadcastMarketUpdate(
+        market,
+        {
+          bias: plan.bias,
+          summary: line || notes || `${market} levels updated`,
+          biasStatement: line,
+          invalidationLevel: plan.invalidation,
+          supportZone: bull[0] || none,
+          resistanceZone: bear[0] || none,
+          bullishZone: bull[0] || none,
+          bullishZone2: bull[1] || none,
+          bullishZone3: bull[2] || none,
+          bullishZones: bull,
+          bearishZone: bear[0] || none,
+          bearishZone2: bear[1] || none,
+          bearishZone3: bear[2] || none,
+          bearishZones: bear,
+          liquidityZone: zones('liq')[0] || none,
+          notes,
+          drawings: plan.drawings,
+          chartTimeframe: view?.timeframe || data.chartTimeframe || '15m',
+          chartRange: view?.range || data.chartRange || '1W',
+          publishedAtFormatted: at,
+          updatedBy: `${author} (${role})`,
+          publishedByRole: role,
+        },
+        `${author} (${role})`
+      )
+      const next = livePlan(saved)
+      base.current = { market, updated: saved.lastUpdated, plan: next }
+      setPlan(next)
+      setPast([])
+      setFuture([])
+      setReviewing(false)
+      setSweep((n) => n + 1)
+      toast.success('Published. Members see it now.')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not publish. Please try again.')
+      setSaving(false)
+      return
+    }
+    setSaving(false)
 
-      const allBearish = [
-        analysis.bearishZone,
-        analysis.bearishZone2 || { from: 0, to: 0 },
-        analysis.bearishZone3 || { from: 0, to: 0 },
-      ]
-      const validBearish = allBearish.filter((z) => z && z.from > 0 && z.to > 0)
-
-      // 1. PUBLISH: write to the shared database; Supabase Realtime pushes it to every user instantly.
-      //    Drafts are never shown to users.
-      if (status === 'published') {
-        await broadcastSyncService.broadcastMarketUpdate(
-          selectedMarket,
-          {
-            bias: analysis.overallBias.toLowerCase() as 'bullish' | 'bearish' | 'neutral',
-            summary: analysis.biasStatement || analysis.notes || `${selectedMarket} Technical Analysis Update`,
-            biasStatement: analysis.biasStatement,
-            invalidationLevel: Number(analysis.invalidationLevel) || analysis.invalidationLevel,
-            supportZone: { from: analysis.bullishZone.from, to: analysis.bullishZone.to },
-            resistanceZone: { from: analysis.bearishZone.from, to: analysis.bearishZone.to },
-            bullishZone: analysis.bullishZone,
-            bullishZone2: analysis.bullishZone2,
-            bullishZone3: analysis.bullishZone3,
-            bullishZones: validBullish,
-            bearishZone: analysis.bearishZone,
-            bearishZone2: analysis.bearishZone2,
-            bearishZone3: analysis.bearishZone3,
-            bearishZones: validBearish,
-            liquidityZone: analysis.liquidityZone,
-            sessions: analysis.sessions,
-            notes: analysis.notes,
-            drawings: customDrawings,
-            chartTimeframe: chartView.timeframe,
-            chartRange: chartView.range,
-            publishedAtFormatted: formattedTimestamp,
-            updatedBy: `${publisherName} (${publisherRole})`,
-            publishedByRole: publisherRole,
-          },
-          `${publisherName} (${publisherRole})`
-        )
-      }
-
-      // 2. Best-effort Supabase backend save
-      try {
-        const marketsData = await analysisService.getMarkets()
-        const currentM = marketsData?.find((m: any) => m.name === selectedMarket)
-        if (currentM && profile) {
-          const payload = {
-            market_id: currentM.id,
-            title: `${selectedMarket} Analysis - ${formattedTimestamp}`,
-            analysis_date: new Date().toISOString().split('T')[0],
-            overall_bias: analysis.overallBias.toLowerCase() as 'bullish' | 'bearish' | 'neutral',
-            invalidation_level: analysis.invalidationLevel,
-            detailed_notes: analysis.notes,
-            bias_statement: analysis.biasStatement,
-            status,
-            visibility: 'free' as const,
-            author_id: profile.id,
-            custom_drawings: customDrawings,
-          }
-
-          const zones = [
-            ...validBullish.map((z, idx) => ({
-              zone_type: 'support' as const,
-              direction: 'bullish' as const,
-              price_from: z.from,
-              price_to: z.to,
-              label: `Bullish Zone ${idx + 1}`,
-            })),
-            ...validBearish.map((z, idx) => ({
-              zone_type: 'resistance' as const,
-              direction: 'bearish' as const,
-              price_from: z.from,
-              price_to: z.to,
-              label: `Bearish Zone ${idx + 1}`,
-            })),
-          ]
-
-          await analysisService.createAnalysis(payload, zones)
-        }
-      } catch (backendErr) {
-        console.warn('Backend database note:', backendErr)
-      }
-
-      // Record last published info
-      if (status === 'published') {
-      const pubInfo = {
-        time: formattedTimestamp,
-        author: `${publisherName} • ${publisherRole}`,
-        market: selectedMarket,
-      }
-      setLastPublishedInfo(pubInfo)
-      localStorage.setItem('zonal_edge_last_published_info', JSON.stringify(pubInfo))
-      }
-
-      if (status === 'published') {
-        toast.success(
-          `🚀 Analysis Published at ${formattedTimestamp} by ${publisherName}! Live on user portal.`,
-          { duration: 5000 }
-        )
-      } else {
-        toast.success(`💾 Draft saved at ${formattedTimestamp} (not visible to users)`)
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to save analysis')
-    } finally {
-      setIsSaving(false)
+    // Keep a copy in the analysis archive. Members already have the levels, so a failure here is not shown.
+    try {
+      const row = (await analysisService.getMarkets())?.find((m: { symbol: string }) => market.startsWith(m.symbol))
+      if (!row || !profile) return
+      const archive = (list: typeof bull, zone_type: 'support' | 'resistance', direction: 'bullish' | 'bearish', name: string) =>
+        list.map((z, i) => ({ zone_type, direction, price_from: z.from, price_to: z.to, label: `${name} ${i + 1}` }))
+      await analysisService.createAnalysis(
+        {
+          market_id: row.id,
+          title: `${market} Analysis - ${at}`,
+          analysis_date: new Date().toISOString().split('T')[0],
+          overall_bias: plan.bias,
+          invalidation_level: plan.invalidation,
+          detailed_notes: notes,
+          summary: line,
+          status: 'published',
+          visibility: 'free',
+          author_id: profile.id,
+          custom_drawings: plan.drawings,
+        },
+        [...archive(bull, 'support', 'bullish', 'Bullish Zone'), ...archive(bear, 'resistance', 'bearish', 'Bearish Zone')]
+      )
+    } catch (err) {
+      console.warn('Could not archive the analysis', err)
     }
   }
+
+  // ---------------------------------------------------------------- page
+  const warns = warnings(plan, price)
+  const sorted = [...plan.levels].sort((a, b) => ORDER[a.type] - ORDER[b.type])
+  const words = plan.notes.trim() ? plan.notes.trim().split(/\s+/).length : 0
+  const gap = plan.invalidation && price ? `${px(Math.round(Math.abs(plan.invalidation - price)))} points ${plan.invalidation > price ? 'above' : 'below'} price` : ''
+  const hide = (t: (typeof TABS)[number]) => (tab === t ? '' : 'max-lg:hidden')
+  const rowGrid = 'grid grid-cols-[84px_1fr_1fr_44px] items-center gap-1.5 py-[5px] lg:grid-cols-[92px_1fr_1fr_36px]'
 
   return (
-    <motion.div variants={container} initial="hidden" animate="show" className="space-y-4 max-w-7xl mx-auto pb-8">
-      {/* Top Header Matching Screenshot 2 */}
-      <motion.div variants={item} className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-            Create / Edit Analysis
-            <span className="text-[11px] font-mono font-normal px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-              Super Admin Mode
-            </span>
-          </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Mark zones, set bias and publish for your subscribers
-          </p>
-        </div>
+    <div className="lg:grid lg:min-h-[calc(100vh-60px)] lg:grid-cols-[minmax(0,1fr)_396px] lg:-mb-8">
+      <h1 className="sr-only">Mark levels</h1>
+      {/* On a phone the publish bar takes the place of the tabs while there are changes */}
+      {dirty && <style>{'@media (max-width:1023px){#ze-tabs{display:none}}'}</style>}
 
-        <div className="flex items-center gap-3">
-          {/* Analysis Date Selector Pill */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#0E1424] text-xs text-slate-300 shadow-sm">
-            <Calendar size={14} className="text-slate-400" />
-            <input
-              type="text"
-              value={analysisDate}
-              onChange={(e) => setAnalysisDate(e.target.value)}
-              className="bg-transparent text-xs text-slate-200 outline-none w-24 font-medium"
-            />
-            <ChevronDown size={13} className="text-slate-500" />
-          </div>
-        </div>
-      </motion.div>
-
-      {/* Live Published Status Banner (Who Published & Exact Timestamp) */}
-      {lastPublishedInfo && (
-        <motion.div
-          variants={item}
-          className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs"
-        >
-          <div className="flex items-center gap-2.5">
-            <div className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center flex-shrink-0">
-              <CheckCircle2 size={14} className="text-emerald-400" />
-            </div>
-            <div>
-              <span className="font-bold text-white">Live Published to Subscribers:</span>{' '}
-              <span className="text-emerald-300 font-medium">
-                {lastPublishedInfo.market} update published by {lastPublishedInfo.author}
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
-            <Clock size={12} className="text-emerald-400" />
-            <span>Published At: <strong className="text-white">{lastPublishedInfo.time}</strong></span>
-          </div>
-        </motion.div>
-      )}
-
-      {/* STEP 1: Select Market (Matching Screenshot 2) */}
-      <motion.div
-        variants={item}
-        className="rounded-xl border border-[#1A2234] bg-[#0D121F] p-4 shadow-sm"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white shadow-sm">
-              1
-            </div>
-            <h3 className="text-sm font-bold text-white tracking-wide">Select Market</h3>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">Analysis Date</span>
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-xs text-slate-200">
-              <Calendar size={13} className="text-slate-400" />
-              <span>{analysisDate}</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Market Selection Buttons */}
-        <div className="flex items-center gap-3 mt-3">
-          <button
-            type="button"
-            onClick={() => handleMarketChange('NIFTY 50')}
-            className={`flex items-center gap-2 px-5 py-2 rounded-lg border text-xs font-bold transition-all ${
-              selectedMarket === 'NIFTY 50'
-                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-200 shadow-sm shadow-indigo-500/20'
-                : 'border-[#1E293B] bg-[#141B2D] text-slate-400 hover:text-white hover:border-slate-700'
-            }`}
-          >
-            <Zap size={14} className={selectedMarket === 'NIFTY 50' ? 'text-indigo-400' : 'text-slate-500'} />
-            <span>NIFTY 50</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleMarketChange('SENSEX')}
-            className={`flex items-center gap-2 px-5 py-2 rounded-lg border text-xs font-bold transition-all ${
-              selectedMarket === 'SENSEX'
-                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-200 shadow-sm shadow-indigo-500/20'
-                : 'border-[#1E293B] bg-[#141B2D] text-slate-400 hover:text-white hover:border-slate-700'
-            }`}
-          >
-            <TrendingUp size={14} className={selectedMarket === 'SENSEX' ? 'text-indigo-400' : 'text-slate-500'} />
-            <span>SENSEX</span>
-          </button>
-        </div>
-      </motion.div>
-
-      {/* STEP 2: Market Chart with Interactive Drawing & Bidirectional Zones (Matching Screenshot 2) */}
-      <motion.div
-        variants={item}
-        className="rounded-xl border border-[#1A2234] bg-[#0D121F] p-4 shadow-sm space-y-3"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white shadow-sm">
-              2
-            </div>
-            <h3 className="text-sm font-bold text-white tracking-wide">
-              Market Chart ({selectedMarket} &middot; {chartView.timeframe} &middot; {chartView.range})
-            </h3>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold border border-emerald-500/30 flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Alice Blue Live Data Feed
-            </span>
-          </div>
-        </div>
-
-        {/* Live Alice Blue chart with admin-only drawing tools */}
-        <LiveChart
-          symbol={selectedMarket}
-          height={560}
-          defaultTimeframe={chartView.timeframe}
-          defaultRange={chartView.range}
-          bullishZone={analysis.bullishZone}
-          bullishZones={[
-            analysis.bullishZone,
-            analysis.bullishZone2 || { from: 0, to: 0 },
-            analysis.bullishZone3 || { from: 0, to: 0 },
-          ]}
-          bearishZone={analysis.bearishZone}
-          bearishZones={[
-            analysis.bearishZone,
-            analysis.bearishZone2 || { from: 0, to: 0 },
-            analysis.bearishZone3 || { from: 0, to: 0 },
-          ]}
-          liquidityZone={analysis.liquidityZone}
-          invalidationLevel={analysis.invalidationLevel}
-          drawings={customDrawings}
-          editable
-          onDrawingsChange={setCustomDrawings}
-          onViewChange={setChartView}
-        />
-        <p className="text-[11px] text-slate-500 italic">
-          💡 <strong>Admin canvas:</strong> use the left toolbar to draw trendlines, levels, boxes and notes (double-click a drawing to delete). Zones come from Step 3. Users only see the finished chart — they cannot draw or edit. Nothing goes live until you press <strong>Preview &amp; Publish</strong>.
-        </p>
-      </motion.div>
-
-      {/* STEPS 3 & 4: 2-Column Grid matching Screenshot 2 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* STEP 3: Zones Card */}
-        <motion.div
-          variants={item}
-          className="rounded-xl border border-[#1A2234] bg-[#0D121F] p-4 shadow-sm space-y-4"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white shadow-sm">
-                3
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white tracking-wide">Key Zones</h3>
-                <p className="text-[11px] text-slate-400">Total 3 Bullish &amp; 3 Bearish Zones</p>
-              </div>
-            </div>
-            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-              3 + 3 Zones
-            </span>
-          </div>
-
-          {/* Bullish Zones Group */}
-          <div className="space-y-3 pt-1">
-            <div className="flex items-center justify-between border-b border-[#1E293B] pb-1">
-              <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                Bullish Zones (Support)
-              </span>
-              <span className="text-[10px] text-slate-400">3 Zones Available</span>
-            </div>
-
-            {/* Bullish Zone 1 */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-emerald-300">
-                Bullish Zone 1 (Primary)
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bullishZone.from || ''}
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bullishZone: { ...analysis.bullishZone, from: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-emerald-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bullishZone.to || ''}
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bullishZone: { ...analysis.bullishZone, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-emerald-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-8 h-8 rounded-lg bg-[#14532D] border border-emerald-500 flex items-center justify-center shadow-sm">
-                    <div className="w-3 h-3 rounded-sm bg-emerald-400" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Bullish Zone 2 */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-emerald-400/90">
-                Bullish Zone 2
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bullishZone2?.from || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bullishZone2: { from: Number(e.target.value), to: analysis.bullishZone2?.to || 0 },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-emerald-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bullishZone2?.to || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bullishZone2: { from: analysis.bullishZone2?.from || 0, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-emerald-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-8 h-8 rounded-lg bg-[#14532D]/70 border border-emerald-500/70 flex items-center justify-center shadow-sm">
-                    <div className="w-3 h-3 rounded-sm bg-emerald-400/80" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Bullish Zone 3 */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-emerald-400/80">
-                Bullish Zone 3
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bullishZone3?.from || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bullishZone3: { from: Number(e.target.value), to: analysis.bullishZone3?.to || 0 },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-emerald-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bullishZone3?.to || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bullishZone3: { from: analysis.bullishZone3?.from || 0, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-emerald-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-8 h-8 rounded-lg bg-[#14532D]/50 border border-emerald-500/50 flex items-center justify-center shadow-sm">
-                    <div className="w-3 h-3 rounded-sm bg-emerald-400/60" />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Bearish Zones Group */}
-          <div className="space-y-3 pt-3 border-t border-[#1E293B]">
-            <div className="flex items-center justify-between border-b border-[#1E293B] pb-1">
-              <span className="text-xs font-bold text-rose-400 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-rose-400" />
-                Bearish Zones (Resistance)
-              </span>
-              <span className="text-[10px] text-slate-400">3 Zones Available</span>
-            </div>
-
-            {/* Bearish Zone 1 */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-rose-300">
-                Bearish Zone 1 (Primary)
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bearishZone.from || ''}
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bearishZone: { ...analysis.bearishZone, from: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-rose-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bearishZone.to || ''}
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bearishZone: { ...analysis.bearishZone, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-rose-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-8 h-8 rounded-lg bg-[#7F1D1D] border border-rose-500 flex items-center justify-center shadow-sm">
-                    <div className="w-3 h-3 rounded-sm bg-rose-400" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Bearish Zone 2 */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-rose-400/90">
-                Bearish Zone 2
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bearishZone2?.from || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bearishZone2: { from: Number(e.target.value), to: analysis.bearishZone2?.to || 0 },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-rose-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bearishZone2?.to || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bearishZone2: { from: analysis.bearishZone2?.from || 0, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-rose-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-8 h-8 rounded-lg bg-[#7F1D1D]/70 border border-rose-500/70 flex items-center justify-center shadow-sm">
-                    <div className="w-3 h-3 rounded-sm bg-rose-400/80" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Bearish Zone 3 */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-rose-400/80">
-                Bearish Zone 3
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bearishZone3?.from || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bearishZone3: { from: Number(e.target.value), to: analysis.bearishZone3?.to || 0 },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-rose-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.bearishZone3?.to || ''}
-                    placeholder="0"
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        bearishZone3: { from: analysis.bearishZone3?.from || 0, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-1.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-rose-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-8 h-8 rounded-lg bg-[#7F1D1D]/50 border border-rose-500/50 flex items-center justify-center shadow-sm">
-                    <div className="w-3 h-3 rounded-sm bg-rose-400/60" />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Optional Additional Zone */}
-          {showAdditionalZone && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              className="space-y-1.5 pt-2 border-t border-[#1E293B]"
-            >
-              <label className="text-xs font-bold text-purple-400 block">
-                Additional Liquidity Zone
-              </label>
-              <div className="flex items-center gap-3">
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    From
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.liquidityZone.from || ''}
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        liquidityZone: { ...analysis.liquidityZone, from: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-indigo-500 transition-colors"
-                  />
-                </div>
-                <div className="flex-1">
-                  <span className="text-[10px] uppercase font-semibold text-slate-400 block mb-1">
-                    To
-                  </span>
-                  <input
-                    type="number"
-                    value={analysis.liquidityZone.to || ''}
-                    onChange={(e) =>
-                      setAnalysis({
-                        ...analysis,
-                        liquidityZone: { ...analysis.liquidityZone, to: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-indigo-500 transition-colors"
-                  />
-                </div>
-                <div className="pt-4">
-                  <div className="w-9 h-9 rounded-lg bg-[#581C87] border border-purple-500 flex items-center justify-center cursor-pointer">
-                    <div className="w-3.5 h-3.5 rounded-sm bg-purple-400" />
-                  </div>
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {/* Add Additional Zone Button */}
-          <button
-            type="button"
-            onClick={() => setShowAdditionalZone(!showAdditionalZone)}
-            className="flex items-center gap-1.5 text-xs font-semibold text-indigo-400 hover:text-indigo-300 transition-colors pt-1"
-          >
-            <Plus size={14} />
-            <span>{showAdditionalZone ? 'Hide Additional Zone' : '+ Add Additional Liquidity Zone (Optional)'}</span>
-          </button>
-        </motion.div>
-
-        {/* STEP 4: Bias & Invalidation Card */}
-        <motion.div
-          variants={item}
-          className="rounded-xl border border-[#1A2234] bg-[#0D121F] p-4 shadow-sm space-y-4"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white shadow-sm">
-              4
-            </div>
-            <h3 className="text-sm font-bold text-white tracking-wide">Bias & Invalidation</h3>
-          </div>
-
-          {/* Overall Bias Buttons (Screenshot 2 exact style) */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-300 block">
-              Overall Bias
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setAnalysis({ ...analysis, overallBias: 'Bullish' })}
-                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold transition-all border ${
-                  analysis.overallBias === 'Bullish'
-                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-500/20'
-                    : 'bg-[#141B2D] text-slate-400 border-[#1E293B] hover:text-white'
-                }`}
-              >
-                <TrendingUp size={14} />
-                <span>Bullish</span>
-                <TrendingUp size={14} />
+      <section aria-label="Chart" className="min-w-0">
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5 lg:gap-4 lg:py-3">
+          <div className="ze-seg" role="group" aria-label="Market">
+            {(['NIFTY 50', 'SENSEX'] as const).map((m) => (
+              <button key={m} type="button" aria-pressed={market === m} className={market === m ? 'on' : ''} onClick={() => setMarket(m)}>
+                {m}
               </button>
-
-              <button
-                type="button"
-                onClick={() => setAnalysis({ ...analysis, overallBias: 'Bearish' })}
-                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold transition-all border ${
-                  analysis.overallBias === 'Bearish'
-                    ? 'bg-rose-600 text-white border-rose-500 shadow-md shadow-rose-500/20'
-                    : 'bg-[#141B2D] text-slate-400 border-[#1E293B] hover:text-white'
-                }`}
-              >
-                <TrendingDown size={14} />
-                <span>Bearish</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setAnalysis({ ...analysis, overallBias: 'Neutral' })}
-                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold transition-all border ${
-                  analysis.overallBias === 'Neutral'
-                    ? 'bg-amber-600 text-white border-amber-500 shadow-md shadow-amber-500/20'
-                    : 'bg-[#141B2D] text-slate-400 border-[#1E293B] hover:text-white'
-                }`}
-              >
-                <Minus size={14} />
-                <span>Neutral</span>
-              </button>
-            </div>
+            ))}
           </div>
-
-          {/* Bias Statement */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-300 block">
-              Bias Statement
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                maxLength={100}
-                value={analysis.biasStatement}
-                onChange={(e) => setAnalysis({ ...analysis, biasStatement: e.target.value })}
-                className="w-full px-3 py-2 pr-14 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm text-white outline-none focus:border-indigo-500 transition-colors"
-                placeholder="e.g. Bullish above 24,220"
-              />
-              <span className="absolute right-3 top-2.5 text-[11px] font-mono text-slate-500">
-                {analysis.biasStatement.length}/100
-              </span>
-            </div>
-          </div>
-
-          {/* Invalidation Level */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-300 block">
-              Invalidation Level
-            </label>
-            <input
-              type="number"
-              value={analysis.invalidationLevel || ''}
-              onChange={(e) => setAnalysis({ ...analysis, invalidationLevel: Number(e.target.value) })}
-              className="w-full px-3 py-2 rounded-lg border border-[#1E293B] bg-[#141B2D] text-sm font-mono text-white outline-none focus:border-indigo-500 transition-colors"
-              placeholder="e.g. 24100"
-            />
-            <p className="text-[11px] text-slate-400">
-              Below this level, the bias will be considered invalid.
-            </p>
-          </div>
-        </motion.div>
-      </div>
-
-      {/* STEP 5: Notes / Explanation */}
-      <motion.div
-        variants={item}
-        className="rounded-xl border border-[#1A2234] bg-[#0D121F] p-4 shadow-sm space-y-3"
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold text-white shadow-sm">
-              5
-            </div>
-            <h3 className="text-sm font-bold text-white tracking-wide">
-              Notes / Explanation
-            </h3>
-          </div>
-          <span className="text-[11px] font-mono text-slate-500">
-            {analysis.notes.length}/300
+          <span className="lg:hidden">
+            <PriceNow quote={quote} size="md" change={false} />
+          </span>
+          <span className="max-lg:hidden">
+            <PriceNow quote={quote} size="md" />
           </span>
         </div>
-
-        <textarea
-          rows={4}
-          maxLength={300}
-          value={analysis.notes}
-          onChange={(e) => setAnalysis({ ...analysis, notes: e.target.value })}
-          className="w-full px-3 py-2.5 rounded-lg border border-[#1E293B] bg-[#141B2D] text-xs text-slate-200 leading-relaxed outline-none focus:border-indigo-500 transition-colors resize-none"
-          placeholder="Liquidity sweep below previous swing low followed by strong rejection..."
+        <LiveChart
+          symbol={market}
+          defaultTimeframe={data.chartTimeframe || '15m'}
+          defaultRange={data.chartRange || '1W'}
+          levels={plan.levels}
+          invalidation={plan.invalidation || null}
+          drawings={plan.drawings}
+          hot={hot}
+          onQuote={(q, dir) => setQuote({ q, dir })}
+          onViewChange={setView}
+          sweepKey={sweep}
+          plotClass="h-[350px] md:h-[480px] lg:h-[calc(100vh-240px)] lg:min-h-[480px]"
+          className="!rounded-none !border-x-0 lg:!border-b-0"
+          editing={{
+            onBegin: () => begin(),
+            onLevels: (next) => setPlan((p) => ({ ...p, levels: next })),
+            onInvalidation: (v) => setPlan((p) => ({ ...p, invalidation: v })),
+            onDrawings: (next) => setPlan((p) => ({ ...p, drawings: next })),
+            onUndo: undo,
+            onRedo: redo,
+            canUndo: past.length > 0,
+            canRedo: future.length > 0,
+          }}
         />
-      </motion.div>
+      </section>
 
-      {/* ACTION BAR: Save as Draft, Clear All, Preview & Publish (Screenshot 2 Exact Style) */}
-      <motion.div
-        variants={item}
-        className="flex flex-wrap items-center justify-between gap-3 pt-2"
-      >
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => handleSave('draft')}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-[#1E293B] bg-[#141B2D] text-xs font-bold text-slate-300 hover:text-white hover:border-slate-700 transition-all disabled:opacity-50"
-          >
-            <Save size={15} />
-            <span>Save as Draft</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleClearAll}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-[#1E293B] bg-[#141B2D] text-xs font-bold text-slate-400 hover:text-rose-400 hover:border-rose-500/40 transition-all"
-          >
-            <Trash2 size={15} />
-            <span>Clear All</span>
-          </button>
+      <aside aria-label="Today's plan" className="flex flex-col border-[#1D1930] lg:border-l">
+        <div className="ze-seg mx-3.5 mt-2.5 !flex lg:!hidden" role="tablist">
+          {TABS.map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`flex-1 ${tab === t ? 'on' : ''}`} onClick={() => setTab(t)}>
+              {t}
+            </button>
+          ))}
         </div>
 
-        {/* Big Preview & Publish Button */}
-        <motion.button
-          type="button"
-          disabled={isSaving}
-          onClick={() => handleSave('published')}
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          className="flex items-center gap-3 px-8 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white font-bold text-sm shadow-lg shadow-indigo-600/30 transition-all disabled:opacity-50"
+        <section className={`p-3.5 lg:border-b lg:border-[#1D1930] lg:px-[18px] lg:py-4 ${hide('Levels')}`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-[15px] font-bold">Levels</h2>
+            <span className="text-xs text-[#8F89AE]">From and to, in points</span>
+          </div>
+          <div className="mt-2">
+            {sorted.map((z) => (
+              <div key={z.id} className={`${rowGrid} ze-rise`} onPointerEnter={() => setHot(z.id)} onPointerLeave={() => setHot(null)}>
+                <span className={`text-[13px] font-bold ${LEVEL[z.type].text}`}>{levelName(plan.levels, z, true)}</span>
+                {(['from', 'to'] as const).map((k) => (
+                  <input
+                    key={k}
+                    type="number"
+                    inputMode="decimal"
+                    step={5}
+                    className="ze-in !px-2.5"
+                    aria-label={`${levelName(plan.levels, z)} ${k}`}
+                    value={z[k] || ''}
+                    onChange={(e) => setZone(z.id, { [k]: num(e.target.value) }, k)}
+                  />
+                ))}
+                <button
+                  type="button"
+                  className="ze-tb !px-0"
+                  aria-label={`Remove ${levelName(plan.levels, z)}`}
+                  onClick={() => edit({ levels: plan.levels.filter((q) => q.id !== z.id) })}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            ))}
+            {!sorted.length && <p className="py-2 text-sm text-[#A9A4C4]">No zones yet. Pick Bullish or Bearish above the chart, then drag on the chart.</p>}
+            <div className={rowGrid}>
+              <span className="text-[13px] font-bold c-inv">Invalidation</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step={5}
+                className="ze-in !px-2.5"
+                aria-label="Invalidation level"
+                value={plan.invalidation || ''}
+                onChange={(e) => edit({ invalidation: num(e.target.value) }, 'inv')}
+              />
+              <span className="col-span-2 text-xs text-[#8F89AE]">{gap}</span>
+            </div>
+          </div>
+          <label className="mt-3 block">
+            <span className="text-[13px] font-semibold text-[#A9A4C4]">Type them fast</span>
+            <span className="mt-1.5 flex gap-1.5">
+              <input
+                className="ze-in"
+                placeholder="bull 24100 24150, inv 24060"
+                enterKeyHint="done"
+                value={quick}
+                onChange={(e) => {
+                  setQuick(e.target.value)
+                  setQuickError('')
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter') return
+                  e.preventDefault()
+                  addQuick()
+                }}
+              />
+              <button type="button" className="ze-btn ze-sec !min-h-0" disabled={!quick.trim()} onClick={addQuick}>
+                Add
+              </button>
+            </span>
+          </label>
+          <div className="mt-1 flex items-start justify-between gap-3">
+            <p className={`pt-1 text-xs ${quickError ? 'c-inv' : 'text-[#8F89AE]'}`}>{quickError || 'Start each one with bull, bear, liq or inv.'}</p>
+            {!same(plan, EMPTY) && (
+              <button type="button" className="ze-tb !px-1" onClick={() => edit(EMPTY)}>
+                Clear all
+              </button>
+            )}
+          </div>
+        </section>
+
+        <section className={`p-3.5 lg:border-b lg:border-[#1D1930] lg:px-[18px] lg:py-4 ${hide('View')}`}>
+          <h2 className="text-[15px] font-bold">Today's view</h2>
+          <div className="ze-seg mt-2.5 !flex" role="group" aria-label="View">
+            {BIASES.map((b) => (
+              <button key={b.key} type="button" aria-pressed={plan.bias === b.key} className={`flex-1 ${plan.bias === b.key ? 'on' : ''}`} onClick={() => edit({ bias: b.key })}>
+                {b.name}
+              </button>
+            ))}
+          </div>
+          <label className="mt-2.5 block">
+            <span className="text-[13px] font-semibold text-[#A9A4C4]">One line members see first</span>
+            <input className="ze-in mt-1.5" maxLength={100} value={plan.line} onChange={(e) => edit({ line: e.target.value }, 'line')} />
+          </label>
+          {suggestion && suggestion !== plan.line && (
+            <button type="button" className="ze-chip mt-2" onClick={() => edit({ line: suggestion })}>
+              Use: {suggestion}
+            </button>
+          )}
+        </section>
+
+        <section className={`p-3.5 lg:border-b lg:border-[#1D1930] lg:px-[18px] lg:py-4 ${hide('Explanation')}`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-[15px] font-bold">Explanation</h2>
+            <span className="text-xs text-[#8F89AE]">
+              {words} {words === 1 ? 'word' : 'words'}
+            </span>
+          </div>
+          <textarea
+            className="ze-in mt-2.5 resize-y !py-2.5 !font-medium leading-relaxed"
+            aria-label="Explanation"
+            rows={6}
+            maxLength={2000}
+            placeholder="Why these levels? Write it the way you would explain it to a friend."
+            value={plan.notes}
+            onChange={(e) => edit({ notes: e.target.value }, 'notes')}
+          />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {PHRASES.map(([name, text]) => (
+              <button key={name} type="button" className="ze-chip" onClick={() => edit({ notes: `${plan.notes.trim()} ${text}`.trim() })}>
+                + {name}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <div
+          className={`z-40 mt-auto flex items-center gap-2.5 border-t border-[#231F38] bg-[#0D0B17] px-3.5 py-3 lg:sticky lg:bottom-0 lg:px-[18px] max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:pb-[calc(12px+env(safe-area-inset-bottom))] ${
+            dirty ? '' : 'max-lg:hidden'
+          }`}
         >
-          <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center">
-            <Send size={16} className="text-white" />
+          <div className="mr-auto">
+            <strong className="block text-sm">
+              {dirty ? `${changes.length} ${changes.length === 1 ? 'change' : 'changes'} not published` : data.published ? 'Live for members' : 'Nothing published yet'}
+            </strong>
+            <span className="text-xs text-[#8F89AE]">{dirty ? (data.published ? 'Members see the old plan' : 'Members see nothing yet') : 'Nothing to publish'}</span>
           </div>
-          <div className="text-left">
-            <div className="text-sm font-bold leading-tight">
-              {isSaving ? 'Publishing & Syncing...' : 'Preview & Publish'}
-            </div>
-            <div className="text-[10px] text-indigo-200 font-normal">
-              Publish analysis for subscribers
+          <button type="button" className={`ze-btn ze-pri ${dirty ? 'ze-ready' : ''}`} disabled={!dirty} onClick={() => setReviewing(true)}>
+            Review and publish
+          </button>
+        </div>
+      </aside>
+
+      {reviewing && (
+        <div className="ze-overlay ze-fade" onClick={() => !saving && setReviewing(false)} onKeyDown={(e) => e.key === 'Escape' && !saving && setReviewing(false)}>
+          <div role="dialog" aria-modal="true" aria-label="Review and publish" className="ze-pop ze-popin max-h-[86vh] w-full max-w-[440px] overflow-auto p-5" onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-[19px] font-extrabold">Publish {market} to members?</h2>
+            <ul className="mt-3">
+              {changes.map((c) => (
+                <li key={c} className="border-b border-[#231F38] py-2.5 text-sm">
+                  {c}
+                </li>
+              ))}
+              {view && view.timeframe !== (data.chartTimeframe || '15m') && <li className="border-b border-[#231F38] py-2.5 text-sm">Chart opens with {view.timeframe} candles</li>}
+            </ul>
+            <p className="mt-3 text-[13px] text-[#A9A4C4]">Zones and drawings go to members. Your indicators stay private.</p>
+            {warns.map((w) => (
+              <p key={w} className="mt-3 text-sm font-semibold c-inv">
+                {w}
+              </p>
+            ))}
+            <div className="mt-5 flex gap-2">
+              <button type="button" className="ze-btn ze-sec flex-1" disabled={saving} onClick={() => setReviewing(false)}>
+                Keep editing
+              </button>
+              <button type="button" autoFocus className="ze-btn ze-pri flex-1" disabled={saving} onClick={() => void publish()}>
+                {saving && <Loader2 size={16} className="animate-spin" />}
+                {saving ? 'Publishing' : 'Publish now'}
+              </button>
             </div>
           </div>
-        </motion.button>
-      </motion.div>
-    </motion.div>
+        </div>
+      )}
+    </div>
   )
 }

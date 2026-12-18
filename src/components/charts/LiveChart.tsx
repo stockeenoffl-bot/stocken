@@ -6,38 +6,39 @@ import {
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
+  LineStyle,
+  type AutoscaleInfo,
   type IChartApi,
+  type IPriceLine,
   type ISeriesApi,
-  type UTCTimestamp,
   type MouseEventParams,
+  type UTCTimestamp,
 } from 'lightweight-charts'
 import {
   AlertTriangle,
-  ArrowUpRight,
+  Check,
+  ChevronDown,
   ChevronsRight,
-  Clock,
   Copy,
-  Crosshair,
-  GitCommitHorizontal,
   Loader2,
   Magnet,
   Maximize2,
   Minimize2,
   Minus,
-  Radio,
+  MousePointer2,
+  MoveUpRight,
+  Pencil,
+  Plus,
   Redo2,
   RefreshCw,
-  RotateCcw,
-  Search,
+  Rows3,
   Slash,
   Square,
   Trash2,
+  TrendingUp,
   Type,
   Undo2,
-  Wifi,
-  WifiOff,
   X,
-  Check,
 } from 'lucide-react'
 import { aliceBlueService, type AliceBlueQuote, type HistoryResponse } from '@/services/aliceBlueService'
 import { marketDataService } from '@/services/marketDataService'
@@ -53,13 +54,16 @@ import {
   type RangeKey,
   type Timeframe,
 } from '@/lib/candles'
-import type { ChartDrawing, DrawingType, ZoneDefinition } from '@/types/chart'
+import { dayLevels, ema, vwap, type Bar } from '@/lib/indicators'
+import { LEVEL, MAX_ZONES, hi, levelName, lo, px, rangeText, type ChartLevel, type LevelType } from '@/lib/levels'
+import type { ChartDrawing, DrawingType } from '@/types/chart'
+import { toast } from 'sonner'
+import DrawingShape, { DEFAULT_COLOR, FIBS } from './DrawingShape'
 
-export type { ChartDrawing, ZoneDefinition }
+export type { ChartDrawing }
 
 const BAR_SECONDS: Record<string, number> = {
   '1m': 60,
-  '3m': 180,
   '5m': 300,
   '15m': 900,
   '30m': 1800,
@@ -69,354 +73,256 @@ const BAR_SECONDS: Record<string, number> = {
   W: 604800,
   M: 2629800,
 }
+const INTRADAY = ['1m', '5m', '15m', '30m', '1H', '4H']
+const QUICK_TF: Timeframe[] = ['1m', '5m', '15m', '1H', 'D']
+const COLORS = [
+  { hex: DEFAULT_COLOR, name: 'Yellow' },
+  { hex: '#2BD9A8', name: 'Green' },
+  { hex: '#FF7D93', name: 'Red' },
+  { hex: '#6DB3FF', name: 'Blue' },
+]
+const UP = '#2BD9A8'
+const DOWN = '#FF6680'
+const volColor = (r: Bar) => (r.close >= r.open ? 'rgba(43,217,168,0.3)' : 'rgba(255,102,128,0.3)')
 
-const MINUTES_MAP: Record<string, number> = {
-  '1m': 1,
-  '3m': 3,
-  '5m': 5,
-  '15m': 15,
-  '30m': 30,
-  '1H': 60,
-  '4H': 240,
+type IndicatorKey = 'vwap' | 'cpr' | 'piv' | 'ema'
+const IND_KEY = 'zonal_edge_admin_indicators'
+const IND_DEFAULT: Record<IndicatorKey, boolean> = { vwap: true, cpr: true, piv: false, ema: false }
+const savedIndicators = () => {
+  try {
+    return { ...IND_DEFAULT, ...JSON.parse(localStorage.getItem(IND_KEY) || '{}') } as typeof IND_DEFAULT
+  } catch {
+    return IND_DEFAULT
+  }
 }
 
-const DRAWING_COLORS = [
-  { hex: '#22C55E', name: 'Bullish Green' },
-  { hex: '#EF4444', name: 'Bearish Red' },
-  { hex: '#818CF8', name: 'Structure Indigo' },
-  { hex: '#38BDF8', name: 'Breakout Cyan' },
-  { hex: '#A855F7', name: 'Liquidity Purple' },
-  { hex: '#F59E0B', name: 'Target Amber' },
-]
-
-const FIB_LEVELS = [
-  { ratio: 0, label: '0.0', color: '#94A3B8' },
-  { ratio: 0.236, label: '0.236', color: '#38BDF8' },
-  { ratio: 0.382, label: '0.382', color: '#22C55E' },
-  { ratio: 0.5, label: '0.5', color: '#F59E0B' },
-  { ratio: 0.618, label: '0.618', color: '#EC4899' },
-  { ratio: 0.786, label: '0.786', color: '#A855F7' },
-  { ratio: 1, label: '1.0', color: '#94A3B8' },
-]
-
-type IndicatorKey = 'ema9' | 'ema21' | 'ema50' | 'vwap'
-
-const INDICATOR_META: Record<IndicatorKey, { label: string; color: string; period?: number }> = {
-  ema9: { label: 'EMA 9', color: '#38BDF8', period: 9 },
-  ema21: { label: 'EMA 21', color: '#F59E0B', period: 21 },
-  ema50: { label: 'EMA 50', color: '#A855F7', period: 50 },
-  vwap: { label: 'VWAP', color: '#EC4899' },
-}
-
-export function getCandleCountdown(tf: string, nowSec = Math.floor(Date.now() / 1000)): string {
-  const mins = MINUTES_MAP[tf] || 0
-  if (mins) {
-    const duration = mins * 60
-    const start = bucketStart(tf, nowSec)
-    const elapsed = Math.max(0, nowSec - start)
-    const rem = Math.max(0, duration - 1 - (elapsed % duration))
-    const m = Math.floor(rem / 60)
-    const s = rem % 60
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+function countdown(tf: string, now = Math.floor(Date.now() / 1000)): string {
+  const two = (n: number) => String(n).padStart(2, '0')
+  if (INTRADAY.includes(tf)) {
+    const len = BAR_SECONDS[tf]
+    const left = Math.max(0, len - 1 - (Math.max(0, now - bucketStart(tf, now)) % len))
+    return left >= 3600 ? `${Math.floor(left / 3600)}:${two(Math.floor((left % 3600) / 60))}:${two(left % 60)}` : `${two(Math.floor(left / 60))}:${two(left % 60)}`
   }
   if (tf === 'D') {
-    const ist = nowSec + IST_OFFSET
-    const dayStart = Math.floor(ist / 86400) * 86400
-    const closeSec = dayStart + 15 * 3600 + 30 * 60 - IST_OFFSET
-    const diff = Math.max(0, closeSec - nowSec)
-    const h = Math.floor(diff / 3600)
-    const m = Math.floor((diff % 3600) / 60)
-    const s = diff % 60
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    const left = Math.max(0, Math.floor((now + IST_OFFSET) / 86400) * 86400 + 15.5 * 3600 - IST_OFFSET - now)
+    return `${two(Math.floor(left / 3600))}:${two(Math.floor((left % 3600) / 60))}:${two(left % 60)}`
   }
   return ''
 }
 
-function computeEMA(rows: Array<{ time: number; close: number }>, period: number) {
-  if (rows.length < 2) return []
-  const k = 2 / (period + 1)
-  let ema = rows[0].close
-  return rows.map((r, i) => {
-    ema = i === 0 ? r.close : r.close * k + ema * (1 - k)
-    return { time: r.time as UTCTimestamp, value: +ema.toFixed(2) }
-  })
+type Tool = 'cursor' | DrawingType | LevelType | 'inv'
+const isLevelTool = (t: Tool): t is LevelType => t === 'bull' || t === 'bear' || t === 'liq'
+
+const HINT: Partial<Record<Tool, string>> = {
+  bull: 'Press and drag to mark the zone, or just tap',
+  bear: 'Press and drag to mark the zone, or just tap',
+  liq: 'Press and drag to mark the zone, or just tap',
+  inv: 'Tap where the view fails',
+  hline: 'Tap the price for the line',
+  text: 'Tap where the text goes',
+  line: 'Drag from start to end, or tap two points',
+  arrow: 'Drag from start to end, or tap two points',
+  zone: 'Drag across the area, or tap two corners',
+  fib: 'Drag from swing start to swing end, or tap both',
 }
 
-function computeVWAP(
-  rows: Array<{ time: number; high: number; low: number; close: number; volume: number }>
-) {
-  if (!rows.length) return []
-  let cumPV = 0
-  let cumVol = 0
-  let currentDay = -1
-  return rows.map((r) => {
-    const day = Math.floor(r.time / 86400)
-    if (day !== currentDay) {
-      currentDay = day
-      cumPV = 0
-      cumVol = 0
-    }
-    const typical = (r.high + r.low + r.close) / 3
-    const vol = r.volume > 0 ? r.volume : 1
-    cumPV += typical * vol
-    cumVol += vol
-    return { time: r.time as UTCTimestamp, value: +(cumPV / cumVol).toFixed(2) }
-  })
+/** Everything the admin can change on the chart. Members get none of this. */
+export interface ChartEditing {
+  /** Called once right before a change, so the page can keep an undo step. */
+  onBegin: () => void
+  onLevels: (levels: ChartLevel[]) => void
+  onInvalidation: (price: number) => void
+  onDrawings: (drawings: ChartDrawing[]) => void
+  onUndo: () => void
+  onRedo: () => void
+  canUndo: boolean
+  canRedo: boolean
 }
-
-function defaultColorForTool(t: DrawingType): string {
-  switch (t) {
-    case 'hline':
-      return '#38BDF8'
-    case 'zone':
-      return '#22C55E'
-    case 'fib':
-      return '#F59E0B'
-    case 'arrow':
-      return '#22C55E'
-    default:
-      return '#818CF8'
-  }
-}
-
-const QUICK_SYMBOLS = ['NIFTY 50', 'BANKNIFTY', 'FINNIFTY', 'SENSEX', 'INDIA VIX']
-
-type Tool = 'cursor' | DrawingType
 
 interface LiveChartProps {
-  symbol?: string
+  symbol: string
   defaultTimeframe?: Timeframe
   defaultRange?: RangeKey
-  height?: number
-  bullishZone?: ZoneDefinition
-  bullishZones?: ZoneDefinition[]
-  bearishZone?: ZoneDefinition
-  bearishZones?: ZoneDefinition[]
-  liquidityZone?: ZoneDefinition
-  invalidationLevel?: number | string
+  levels?: ChartLevel[]
+  invalidation?: number | null
   drawings?: ChartDrawing[]
-  /** Admin-only: enables drawing tools. Users always get a read-only chart. */
-  editable?: boolean
-  onDrawingsChange?: (d: ChartDrawing[]) => void
+  /** Admin only: drawing tools, zone marking and private indicators. */
+  editing?: ChartEditing
+  /** Level to highlight. */
+  hot?: string | null
   onViewChange?: (v: { timeframe: Timeframe; range: RangeKey }) => void
-  allowSymbolChange?: boolean
-  onSymbolChange?: (symbol: string) => void
+  onQuote?: (q: AliceBlueQuote, dir: 'up' | 'down' | 'flat') => void
+  /** Tailwind height classes for the plot. */
+  plotClass?: string
+  /** Change this to play the "published" sweep. */
+  sweepKey?: number
+  className?: string
 }
 
-const validZone = (z?: ZoneDefinition) => Boolean(z && z.from > 0 && z.to > 0)
+type Drag =
+  | { kind: 'zone-new'; id: string; at: number; y: number; base: ChartLevel[]; type: LevelType }
+  | { kind: 'zone-top' | 'zone-bottom' | 'zone-move'; id: string; from: number; z: ChartLevel }
+  | { kind: 'inv'; from: number; inv: number }
+  | { kind: 'draw-new'; id: string; single: boolean; second: boolean; x: number; y: number }
+  | { kind: 'draw-a' | 'draw-b' | 'draw-move'; id: string; l: number; p: number; d: ChartDrawing }
 
 export default function LiveChart({
-  symbol = 'NIFTY 50',
+  symbol,
   defaultTimeframe = '15m',
   defaultRange = '1W',
-  height = 540,
-  bullishZone,
-  bullishZones,
-  bearishZone,
-  bearishZones,
-  liquidityZone,
-  invalidationLevel,
+  levels = [],
+  invalidation = null,
   drawings = [],
-  editable = false,
-  onDrawingsChange,
+  editing,
+  hot = null,
   onViewChange,
-  allowSymbolChange = false,
-  onSymbolChange,
+  onQuote,
+  plotClass = 'h-[400px] lg:h-[566px]',
+  sweepKey = 0,
+  className = '',
 }: LiveChartProps) {
-  const rootRef = useRef<HTMLDivElement>(null)
+  const editable = Boolean(editing)
+  const wrapRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
-  const svgRef = useRef<SVGSVGElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volumeRef = useRef<ISeriesApi<'Histogram'> | null>(null)
-  const indicatorSeriesRef = useRef<Partial<Record<IndicatorKey, ISeriesApi<'Line'>>>>({})
-  const dataRef = useRef<
-    Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>
-  >([])
+  const lineRef = useRef<Partial<Record<'vwap' | 'ema9' | 'ema21', ISeriesApi<'Line'>>>>({})
+  const dataRef = useRef<Bar[]>([])
   const fitNextRef = useRef(true)
-  const restoringRef = useRef(false)
-  const rafRef = useRef(0)
+  const lastPriceRef = useRef(0)
 
   const [timeframe, setTimeframe] = useState<Timeframe>(defaultTimeframe)
   const [range, setRange] = useState<RangeKey>(defaultRange)
-  const [candleCountdown, setCandleCountdown] = useState<string>(() =>
-    getCandleCountdown(defaultTimeframe)
-  )
-  const [lastTickTime, setLastTickTime] = useState<string>('')
-  const [tickPulse, setTickPulse] = useState(false)
+  const [clock, setClock] = useState(() => countdown(defaultTimeframe))
   const [fullscreen, setFullscreen] = useState(false)
-
-  // Editor & Indicator States
-  const [tool, setTool] = useState<Tool>('cursor')
-  const [activeColor, setActiveColor] = useState<string>('#818CF8')
-  const [magnetSnap, setMagnetSnap] = useState<boolean>(false)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [redoStack, setRedoStack] = useState<ChartDrawing[][]>([])
-  const [undoStack, setUndoStack] = useState<ChartDrawing[][]>([])
-  const [confirmClear, setConfirmClear] = useState(false)
-  const [pendingTextAnchor, setPendingTextAnchor] = useState<{
-    time: number
-    price: number
-    x: number
-    y: number
-    value: string
-  } | null>(null)
-
-  const [indicators, setIndicators] = useState<Record<IndicatorKey, boolean>>({
-    ema9: false,
-    ema21: false,
-    ema50: false,
-    vwap: false,
-  })
+  const [viewOpen, setViewOpen] = useState(false)
+  const [showZones, setShowZones] = useState(true)
+  const [manualScale, setManualScale] = useState(false)
+  const [wipe, setWipe] = useState(0)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [meta, setMeta] = useState<Pick<HistoryResponse, 'source' | 'clamped' | 'marketOpen'> | null>(
-    null
-  )
-  const [quote, setQuote] = useState<AliceBlueQuote | null>(null)
-  const [tickDir, setTickDir] = useState<'up' | 'down' | 'flat'>('flat')
-  const [hover, setHover] = useState<{
-    open: number
-    high: number
-    low: number
-    close: number
-    volume?: number
-  } | null>(null)
+  const [meta, setMeta] = useState<Pick<HistoryResponse, 'source' | 'clamped' | 'marketOpen'> | null>(null)
+  const [hover, setHover] = useState<Bar | null>(null)
   const [, setOverlayTick] = useState(0)
-  const [draft, setDraft] = useState<{
-    type: DrawingType
-    x1: number
-    y1: number
-    x2: number
-    y2: number
-  } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [searchText, setSearchText] = useState('')
-  const [searchResults, setSearchResults] = useState<
-    Array<{ symbol: string; ref: string; name: string; exchange: string }>
-  >([])
-  const lastPriceRef = useRef(0)
 
-  const scheduleOverlay = useCallback(() => {
-    if (rafRef.current) return
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = 0
-      setOverlayTick((t) => t + 1)
-    })
-  }, [])
+  // Admin state
+  const [tool, setTool] = useState<Tool>('cursor')
+  const [railOpen, setRailOpen] = useState(false)
+  const [indOpen, setIndOpen] = useState(false)
+  const [indicators, setIndicators] = useState(savedIndicators)
+  const [weighted, setWeighted] = useState(false)
+  const [daily, setDaily] = useState<Bar[]>([])
+  const [magnet, setMagnet] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [touched, setTouched] = useState<string | null>(null)
+  const [waiting, setWaiting] = useState(false)
+  const [cursor, setCursor] = useState('')
 
-  // Sync indicator series whenever data or indicator toggles change
+  // ---------------------------------------------------------------- indicators (admin chart only)
   const syncIndicators = useCallback(() => {
     const rows = dataRef.current
-    const map = indicatorSeriesRef.current
-    if (!rows.length) {
-      ;(Object.keys(map) as IndicatorKey[]).forEach((k) => map[k]?.setData([]))
-      return
-    }
-    ;(['ema9', 'ema21', 'ema50'] as const).forEach((key) => {
-      const s = map[key]
-      if (!s) return
-      if (!indicators[key]) {
-        s.setData([])
-      } else {
-        s.setData(computeEMA(rows, INDICATOR_META[key].period!))
-      }
-    })
-    if (map.vwap) {
-      map.vwap.setData(indicators.vwap ? computeVWAP(rows) : [])
-    }
-  }, [indicators])
+    const s = lineRef.current
+    const on = (k: IndicatorKey) => editable && indicators[k] && rows.length > 1
+    const put = (line: ISeriesApi<'Line'> | undefined, data: { time: number; value: number }[]) =>
+      line?.setData(data as { time: UTCTimestamp; value: number }[])
+    if (on('vwap') && INTRADAY.includes(timeframe)) {
+      const v = vwap(rows)
+      setWeighted(v.weighted)
+      put(s.vwap, v.line)
+    } else put(s.vwap, [])
+    put(s.ema9, on('ema') ? ema(rows, 9) : [])
+    put(s.ema21, on('ema') ? ema(rows, 21) : [])
+  }, [editable, indicators, timeframe])
 
   useEffect(() => {
     syncIndicators()
   }, [syncIndicators])
 
-  // 1-second precision clock: updates candle countdown AND opens a new candle right at :00 boundary
+  const toggleIndicator = (k: IndicatorKey) => {
+    const next = { ...indicators, [k]: !indicators[k] }
+    setIndicators(next)
+    localStorage.setItem(IND_KEY, JSON.stringify(next))
+  }
+
+  // Yesterday's exact high, low and close come from daily candles
+  const needDaily = editable && (indicators.cpr || indicators.piv)
+  useEffect(() => {
+    if (!needDaily) return
+    let alive = true
+    setDaily([])
+    marketDataService
+      .getHistory(symbol, 'D', '1M')
+      .then((r) => alive && setDaily(r.candles.map((c) => ({ ...c, time: toChartTime(c.time) }))))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [needDaily, symbol])
+
+  // Candle countdown, and a fresh candle exactly when the next one starts
   useEffect(() => {
     const tick = () => {
-      const nowSec = Math.floor(Date.now() / 1000)
-      setCandleCountdown(getCandleCountdown(timeframe, nowSec))
-
-      // Roll open new bar immediately at candle boundary during market hours
-      const series = candleRef.current
+      const now = Math.floor(Date.now() / 1000)
+      setClock(countdown(timeframe, now))
       const data = dataRef.current
-      if (series && data.length > 0 && isMarketOpenIST() && MINUTES_MAP[timeframe]) {
-        const nowBucket = toChartTime(bucketStart(timeframe, nowSec))
-        const last = data[data.length - 1]
-        if (nowBucket > last.time && last.close > 0) {
-          const fresh = {
-            time: nowBucket,
-            open: last.close,
-            high: last.close,
-            low: last.close,
-            close: last.close,
-            volume: 0,
-          }
-          data.push(fresh)
-          series.update({
-            time: fresh.time as UTCTimestamp,
-            open: fresh.open,
-            high: fresh.high,
-            low: fresh.low,
-            close: fresh.close,
-          })
-          scheduleOverlay()
-        }
+      if (!candleRef.current || !data.length || !isMarketOpenIST() || !INTRADAY.includes(timeframe)) return
+      const start = toChartTime(bucketStart(timeframe, now))
+      const c = data[data.length - 1]
+      if (start > c.time && c.close > 0) {
+        const fresh = { time: start, open: c.close, high: c.close, low: c.close, close: c.close, volume: 0 }
+        data.push(fresh)
+        candleRef.current.update({ ...fresh, time: start as UTCTimestamp })
       }
     }
     tick()
     const id = setInterval(tick, 1000)
     return () => clearInterval(id)
-  }, [timeframe, scheduleOverlay])
+  }, [timeframe])
 
-  useEffect(() => {
-    setTimeframe(defaultTimeframe)
-  }, [defaultTimeframe])
-  useEffect(() => {
-    setRange(defaultRange)
-  }, [defaultRange])
+  useEffect(() => setTimeframe(defaultTimeframe), [defaultTimeframe])
+  useEffect(() => setRange(defaultRange), [defaultRange])
   useEffect(() => {
     fitNextRef.current = true
     setSelectedId(null)
+    setTool('cursor')
   }, [symbol])
 
   // ---------------------------------------------------------------- chart init
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
-
     const chart = createChart(el, {
       autoSize: true,
       layout: {
-        background: { type: ColorType.Solid, color: '#0A0D16' },
-        textColor: '#94A3B8',
+        background: { type: ColorType.Solid, color: '#100E1B' },
+        textColor: '#A9A4C4',
         fontSize: 11,
+        fontFamily: "'Plus Jakarta Sans', 'Segoe UI', sans-serif",
         attributionLogo: false,
       },
-      grid: { vertLines: { color: '#131A2B' }, horzLines: { color: '#131A2B' } },
+      grid: { vertLines: { color: '#17142599' }, horzLines: { color: '#1B182B' } },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: '#475569', width: 1, style: 3, labelBackgroundColor: '#1E293B' },
-        horzLine: { color: '#475569', width: 1, style: 3, labelBackgroundColor: '#1E293B' },
+        vertLine: { color: '#6F6892', width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#332D4F' },
+        horzLine: { color: '#6F6892', width: 1, style: LineStyle.Dashed, labelBackgroundColor: '#332D4F' },
       },
-      rightPriceScale: { borderColor: '#1A2234', scaleMargins: { top: 0.08, bottom: 0.18 } },
-      timeScale: {
-        borderColor: '#1A2234',
-        timeVisible: true,
-        secondsVisible: false,
-        rightOffset: 7,
-      },
+      rightPriceScale: { borderColor: '#1D1930', scaleMargins: { top: 0.08, bottom: 0.14 } },
+      timeScale: { borderColor: '#1D1930', timeVisible: true, secondsVisible: false, rightOffset: 6, minBarSpacing: 0.6 },
+      // With the automatic price scale, a vertical swipe scrolls the page instead
+      handleScroll: { vertTouchDrag: false },
       localization: { priceFormatter: (p: number) => fmtPrice(p) },
     })
-
     const candles = chart.addSeries(CandlestickSeries, {
-      upColor: '#22C55E',
-      downColor: '#EF4444',
+      upColor: UP,
+      downColor: DOWN,
       borderVisible: false,
-      wickUpColor: '#22C55E',
-      wickDownColor: '#EF4444',
+      wickUpColor: UP,
+      wickDownColor: DOWN,
+      priceLineColor: '#A996FF',
+      priceLineStyle: LineStyle.Dotted,
       priceFormat: { type: 'price', precision: 2, minMove: 0.05 },
     })
     const volume = chart.addSeries(HistogramSeries, {
@@ -425,168 +331,123 @@ export default function LiveChart({
       lastValueVisible: false,
       priceLineVisible: false,
     })
-    chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } })
-
-    const indSeries: Partial<Record<IndicatorKey, ISeriesApi<'Line'>>> = {}
-    ;(['ema9', 'ema21', 'ema50', 'vwap'] as IndicatorKey[]).forEach((k) => {
-      indSeries[k] = chart.addSeries(LineSeries, {
-        color: INDICATOR_META[k].color,
-        lineWidth: k === 'vwap' ? 2 : 1,
-        priceLineVisible: false,
-        lastValueVisible: false,
-        crosshairMarkerVisible: false,
-      })
-    })
-
+    chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.86, bottom: 0 } })
+    const line = (color: string, lineWidth: 1 | 2) =>
+      chart.addSeries(LineSeries, { color, lineWidth, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })
+    lineRef.current = { vwap: line('#F0A6FF', 2), ema9: line('#6DB3FF', 1), ema21: line('#FFAE52', 1) }
     chartRef.current = chart
     candleRef.current = candles
     volumeRef.current = volume
-    indicatorSeriesRef.current = indSeries
 
-    const onRange = () => {
-      if (restoringRef.current) return
-      scheduleOverlay()
-    }
-    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange)
     const onCross = (p: MouseEventParams) => {
-      const d: any = p.seriesData.get(candles)
-      const v: any = p.seriesData.get(volume)
-      setHover(
-        d && typeof d.open === 'number'
-          ? {
-              open: d.open,
-              high: d.high,
-              low: d.low,
-              close: d.close,
-              volume: typeof v?.value === 'number' ? v.value : undefined,
-            }
-          : null
-      )
-      scheduleOverlay()
+      const d = p.seriesData.get(candles) as Bar | undefined
+      setHover(d && typeof d.open === 'number' ? d : null)
     }
     chart.subscribeCrosshairMove(onCross)
 
+    // Zones and drawings sit on top of the canvas. Redraw them whenever the view really
+    // moved: price scale drags and pinches have no event of their own.
+    let raf = 0
+    let sig = ''
+    let wasManual = false
+    const watch = () => {
+      raf = requestAnimationFrame(watch)
+      const c = dataRef.current[dataRef.current.length - 1]
+      if (!c) return
+      const r = chart.timeScale().getVisibleLogicalRange()
+      const manual = chart.priceScale('right').options().autoScale === false
+      const next = [c.close, candles.priceToCoordinate(c.close), candles.priceToCoordinate(c.close * 1.002), r?.from, r?.to, chart.timeScale().width(), el.clientHeight].join()
+      if (next !== sig) {
+        sig = next
+        setOverlayTick((t) => t + 1)
+      }
+      if (manual !== wasManual) {
+        wasManual = manual
+        setManualScale(manual)
+        chart.applyOptions({ handleScroll: { vertTouchDrag: manual } })
+      }
+    }
+    raf = requestAnimationFrame(watch)
+
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current)
-      rafRef.current = 0
+      cancelAnimationFrame(raf)
       chart.unsubscribeCrosshairMove(onCross)
       chart.remove()
       chartRef.current = null
       candleRef.current = null
       volumeRef.current = null
-      indicatorSeriesRef.current = {}
+      lineRef.current = {}
+      dataRef.current = []
     }
-  }, [scheduleOverlay])
+  }, [])
 
   // ---------------------------------------------------------------- history
+  const showLatest = useCallback(() => {
+    const chart = chartRef.current
+    const n = dataRef.current.length
+    if (!chart || !n) return
+    // Comfortable candle width; the rest of the range is a drag away
+    const bars = Math.max(30, Math.floor(chart.timeScale().width() / 7.5))
+    chart.priceScale('right').applyOptions({ autoScale: true })
+    chart.timeScale().setVisibleLogicalRange({ from: n < bars * 0.5 ? -2 : Math.max(-2, n - bars + 6), to: n + 5 })
+  }, [])
+
   const applyHistory = useCallback(
     (res: HistoryResponse) => {
-      const rows: typeof dataRef.current = []
+      const rows: Bar[] = []
       let prev = -1
       for (const c of res.candles) {
         const t = toChartTime(c.time)
         if (t <= prev) continue
         prev = t
-        rows.push({
-          time: t,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-          volume: c.volume,
-        })
+        rows.push({ time: t, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })
       }
       const chart = chartRef.current
       const series = candleRef.current
-      const volumeSeries = volumeRef.current
+      const volume = volumeRef.current
+      if (!chart || !series || !volume) return
       const old = dataRef.current
-
-      const savedRange =
-        chart && !fitNextRef.current ? chart.timeScale().getVisibleLogicalRange() : null
-      const oldFirstTime = old.length ? old[0].time : null
-
+      const saved = fitNextRef.current ? null : chart.timeScale().getVisibleLogicalRange()
       const incremental =
+        !fitNextRef.current &&
         old.length > 0 &&
         rows.length >= old.length &&
         rows[0].time === old[0].time &&
         rows[old.length - 1].time === old[old.length - 1].time
-
-      restoringRef.current = true
+      const hasVolume = rows.some((r) => r.volume > 0)
       dataRef.current = rows
 
-      if (incremental && series) {
-        for (let i = 0; i < rows.length; i++) {
-          const r = rows[i]
+      if (incremental) {
+        rows.forEach((r, i) => {
           const p = old[i]
-          if (
-            p &&
-            p.open === r.open &&
-            p.high === r.high &&
-            p.low === r.low &&
-            p.close === r.close &&
-            p.volume === r.volume
-          )
-            continue
-          series.update({
-            time: r.time as UTCTimestamp,
-            open: r.open,
-            high: r.high,
-            low: r.low,
-            close: r.close,
-          })
-          volumeSeries?.update({
-            time: r.time as UTCTimestamp,
-            value: r.volume,
-            color: r.close >= r.open ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.35)',
-          })
-        }
+          if (p && p.open === r.open && p.high === r.high && p.low === r.low && p.close === r.close && p.volume === r.volume) return
+          const past = i < old.length - 1
+          series.update({ ...r, time: r.time as UTCTimestamp }, past)
+          if (hasVolume) volume.update({ time: r.time as UTCTimestamp, value: r.volume, color: volColor(r) }, past)
+        })
       } else {
-        series?.setData(
-          rows.map((r) => ({
-            time: r.time as UTCTimestamp,
-            open: r.open,
-            high: r.high,
-            low: r.low,
-            close: r.close,
-          }))
-        )
-        const hasVolume = rows.some((r) => r.volume > 0)
-        volumeSeries?.setData(
-          hasVolume
-            ? rows.map((r) => ({
-                time: r.time as UTCTimestamp,
-                value: r.volume,
-                color: r.close >= r.open ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.35)',
-              }))
-            : []
-        )
+        series.setData(rows.map((r) => ({ ...r, time: r.time as UTCTimestamp })))
+        volume.setData(hasVolume ? rows.map((r) => ({ time: r.time as UTCTimestamp, value: r.volume, color: volColor(r) })) : [])
       }
       if (rows.length) lastPriceRef.current = rows[rows.length - 1].close
       syncIndicators()
 
       if (fitNextRef.current) {
-        chart?.timeScale().fitContent()
         fitNextRef.current = false
-      } else if (savedRange && !incremental) {
-        const shift =
-          oldFirstTime !== null && rows.length && rows[0].time !== oldFirstTime
-            ? rows.findIndex((r) => r.time >= oldFirstTime)
-            : 0
-        const delta = shift > 0 ? shift : 0
-        chart?.timeScale().setVisibleLogicalRange({
-          from: savedRange.from + delta,
-          to: savedRange.to + delta,
-        })
+        showLatest()
+        setWipe((w) => w + 1)
+      } else if (saved && !incremental) {
+        const shift = old.length && rows.length ? Math.max(0, rows.findIndex((r) => r.time >= old[0].time)) : 0
+        chart.timeScale().setVisibleLogicalRange({ from: saved.from + shift, to: saved.to + shift })
       }
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          restoringRef.current = false
-        })
-      )
-      scheduleOverlay()
     },
-    [scheduleOverlay, syncIndicators]
+    [syncIndicators, showLatest]
   )
+  // Toggling an indicator must not reload the candles
+  const applyRef = useRef(applyHistory)
+  applyRef.current = applyHistory
+  const syncRef = useRef(syncIndicators)
+  syncRef.current = syncIndicators
 
   const viewKeyRef = useRef('')
   useEffect(() => {
@@ -602,1733 +463,998 @@ export default function LiveChart({
       .getHistory(symbol, timeframe, range)
       .then((res) => {
         if (cancelled) return
-        applyHistory(res)
+        applyRef.current(res)
         setMeta({ source: res.source, clamped: res.clamped, marketOpen: res.marketOpen })
       })
-      .catch((e: any) => {
+      .catch((e: unknown) => {
         if (cancelled) return
         dataRef.current = []
         candleRef.current?.setData([])
         volumeRef.current?.setData([])
-        setError(e?.message || 'Could not load market data')
+        syncRef.current()
+        setOverlayTick((t) => t + 1)
+        setError(e instanceof Error && e.message ? e.message : 'Could not load market data')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
-  }, [symbol, timeframe, range, reloadKey, applyHistory])
-
-  // Fast 5-second background OHLCV history sync while market is open
-  useEffect(() => {
+    // Keep finished candles in step with the exchange while the market is open
     const id = setInterval(() => {
       if (document.hidden || !isMarketOpenIST()) return
       marketDataService
         .getHistory(symbol, timeframe, range)
-        .then((res) => applyHistory(res))
+        .then((res) => {
+          if (!cancelled) applyRef.current(res)
+        })
         .catch(() => undefined)
     }, 5000)
-    return () => clearInterval(id)
-  }, [symbol, timeframe, range, applyHistory])
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [symbol, timeframe, range, reloadKey])
 
-  // ---------------------------------------------------------------- every-1-second live ticks
+  // ---------------------------------------------------------------- live ticks
+  const quoteCb = useRef(onQuote)
+  quoteCb.current = onQuote
   useEffect(() => {
-    let pulseTimer: ReturnType<typeof setTimeout> | null = null
-
-    const unsubscribe = aliceBlueService.subscribeQuotes([symbol], (quotes, m) => {
+    let shown = 0
+    return aliceBlueService.subscribeQuotes([symbol], (quotes, m) => {
       const q = quotes.find((x) => x.symbol === symbol)
       if (!q) return
-
-      const nowIst = new Date().toLocaleTimeString('en-IN', {
-        timeZone: 'Asia/Kolkata',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      })
-      setLastTickTime(nowIst)
-      setTickPulse(true)
-      if (pulseTimer) clearTimeout(pulseTimer)
-      pulseTimer = setTimeout(() => setTickPulse(false), 380)
-
-      if (lastPriceRef.current && q.ltp !== lastPriceRef.current) {
-        setTickDir(q.ltp > lastPriceRef.current ? 'up' : 'down')
-      }
-      setQuote(q)
+      quoteCb.current?.(q, !shown || q.ltp === shown ? 'flat' : q.ltp > shown ? 'up' : 'down')
+      shown = q.ltp
 
       const series = candleRef.current
       const data = dataRef.current
       if (!series || !data.length || (!m.marketOpen && !isMarketOpenIST())) return
-
-      const nowBucket = toChartTime(bucketStart(timeframe, Math.floor(Date.now() / 1000)))
-      const last = data[data.length - 1]
+      const start = toChartTime(bucketStart(timeframe, Math.floor(Date.now() / 1000)))
+      const c = data[data.length - 1]
       // Guard against a bad tick (e.g. a stale/other-instrument price) blowing up the chart.
       // Stale quotes are already dropped in aliceBlueService; an index cannot really
       // move 3% between two ticks, so anything bigger is treated as bad data.
-      const sane = !q.stale && q.ltp > 0 && last.close > 0 && Math.abs(q.ltp - last.close) / last.close < 0.03
-      if (!sane) return
+      if (q.stale || !(q.ltp > 0) || !(c.close > 0) || Math.abs(q.ltp - c.close) / c.close >= 0.03) return
       lastPriceRef.current = q.ltp
-
-      if (nowBucket > last.time) {
-        const fresh = {
-          time: nowBucket,
-          open: last.close,
-          high: Math.max(last.close, q.ltp),
-          low: Math.min(last.close, q.ltp),
-          close: q.ltp,
-          volume: 0,
-        }
+      if (start > c.time) {
+        const fresh = { time: start, open: c.close, high: Math.max(c.close, q.ltp), low: Math.min(c.close, q.ltp), close: q.ltp, volume: 0 }
         data.push(fresh)
-        series.update({
-          time: fresh.time as UTCTimestamp,
-          open: fresh.open,
-          high: fresh.high,
-          low: fresh.low,
-          close: fresh.close,
-        })
-      } else if (nowBucket === last.time) {
-        last.high = Math.max(last.high, q.ltp)
-        last.low = Math.min(last.low, q.ltp)
-        last.close = q.ltp
-        series.update({
-          time: last.time as UTCTimestamp,
-          open: last.open,
-          high: last.high,
-          low: last.low,
-          close: last.close,
-        })
-      } else {
-        return
-      }
-      syncIndicators()
-      scheduleOverlay()
+        series.update({ ...fresh, time: start as UTCTimestamp })
+      } else if (start === c.time) {
+        c.high = Math.max(c.high, q.ltp)
+        c.low = Math.min(c.low, q.ltp)
+        c.close = q.ltp
+        series.update({ ...c, time: c.time as UTCTimestamp })
+      } else return
+      syncRef.current()
     })
+  }, [symbol, timeframe])
 
-    return () => {
-      unsubscribe()
-      if (pulseTimer) clearTimeout(pulseTimer)
-    }
-  }, [symbol, timeframe, scheduleOverlay, syncIndicators])
-
-  // ---------------------------------------------------------------- keyboard shortcuts
-  const pushCommit = useCallback(
-    (next: ChartDrawing[], recordHistory = true) => {
-      if (recordHistory) {
-        setUndoStack((prev) => [...prev.slice(-29), drawings])
-        setRedoStack([])
-      }
-      onDrawingsChange?.(next)
-    },
-    [drawings, onDrawingsChange]
-  )
-
-  const handleUndo = useCallback(() => {
-    if (!undoStack.length) return
-    const prev = undoStack[undoStack.length - 1]
-    setUndoStack((s) => s.slice(0, -1))
-    setRedoStack((r) => [...r, drawings])
-    onDrawingsChange?.(prev)
-  }, [undoStack, drawings, onDrawingsChange])
-
-  const handleRedo = useCallback(() => {
-    if (!redoStack.length) return
-    const next = redoStack[redoStack.length - 1]
-    setRedoStack((r) => r.slice(0, -1))
-    setUndoStack((s) => [...s, drawings])
-    onDrawingsChange?.(next)
-  }, [redoStack, drawings, onDrawingsChange])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (pendingTextAnchor) {
-          setPendingTextAnchor(null)
-          return
-        }
-        if (tool !== 'cursor') {
-          setTool('cursor')
-          setDraft(null)
-          return
-        }
-        if (selectedId) {
-          setSelectedId(null)
-          return
-        }
-        if (fullscreen) setFullscreen(false)
-      }
-
-      if (!editable) return
-      const tag = (e.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
-        e.preventDefault()
-        pushCommit(drawings.filter((d) => d.id !== selectedId))
-        setSelectedId(null)
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        e.preventDefault()
-        handleUndo()
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))
-      ) {
-        e.preventDefault()
-        handleRedo()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [
-    editable,
-    fullscreen,
-    selectedId,
-    tool,
-    pendingTextAnchor,
-    drawings,
-    pushCommit,
-    handleUndo,
-    handleRedo,
-  ])
-
-  useEffect(() => {
-    scheduleOverlay()
-  }, [fullscreen, scheduleOverlay])
-
-  // ---------------------------------------------------------------- symbol search
-  useEffect(() => {
-    if (!searchOpen || searchText.trim().length < 2) {
-      setSearchResults([])
-      return
-    }
-    const id = setTimeout(() => {
-      aliceBlueService
-        .searchSymbols(searchText.trim())
-        .then(setSearchResults)
-        .catch(() => setSearchResults([]))
-    }, 250)
-    return () => clearTimeout(id)
-  }, [searchText, searchOpen])
-
-  // ---------------------------------------------------------------- coordinate helpers
-  const barSeconds = BAR_SECONDS[timeframe] || 900
-
+  // ---------------------------------------------------------------- coordinates
   const timeToLogical = (t: number): number | null => {
     const arr = dataRef.current
     if (!arr.length) return null
-    let lo = 0
-    let hi = arr.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (arr[mid].time < t) lo = mid + 1
-      else hi = mid
+    const bar = BAR_SECONDS[timeframe] || 900
+    let a = 0
+    let b = arr.length
+    while (a < b) {
+      const mid = (a + b) >> 1
+      if (arr[mid].time < t) a = mid + 1
+      else b = mid
     }
-    if (lo < arr.length && arr[lo].time === t) return lo
-    if (lo === 0) return (t - arr[0].time) / barSeconds
-    if (lo === arr.length) return arr.length - 1 + (t - arr[arr.length - 1].time) / barSeconds
-    return lo - 1 + (t - arr[lo - 1].time) / (arr[lo].time - arr[lo - 1].time)
+    if (a < arr.length && arr[a].time === t) return a
+    if (a === 0) return (t - arr[0].time) / bar
+    if (a === arr.length) return arr.length - 1 + (t - arr[arr.length - 1].time) / bar
+    return a - 1 + (t - arr[a - 1].time) / (arr[a].time - arr[a - 1].time)
   }
-
-  const logicalToTime = (l: number): number | null => {
+  const logicalToTime = (l: number): number => {
     const arr = dataRef.current
-    if (!arr.length) return null
-    if (l <= 0) return arr[0].time + l * barSeconds
-    if (l >= arr.length - 1) return arr[arr.length - 1].time + (l - (arr.length - 1)) * barSeconds
-    const lo = Math.floor(l)
-    return arr[lo].time + (l - lo) * (arr[lo + 1].time - arr[lo].time)
+    const bar = BAR_SECONDS[timeframe] || 900
+    if (!arr.length) return 0
+    if (l <= 0) return arr[0].time + l * bar
+    if (l >= arr.length - 1) return arr[arr.length - 1].time + (l - arr.length + 1) * bar
+    const i = Math.floor(l)
+    return arr[i].time + (l - i) * (arr[i + 1].time - arr[i].time)
   }
-
-  const xFromUnix = (unix: number): number | null => {
-    const chart = chartRef.current
-    if (!chart) return null
-    const l = timeToLogical(toChartTime(unix))
-    if (l === null) return null
-    const x = chart.timeScale().logicalToCoordinate(l as any)
-    return x === null || x === undefined ? null : Number(x)
+  /** `chartTime` is IST shifted, like the candles. */
+  const xOf = (chartTime: number): number | null => {
+    const l = timeToLogical(chartTime)
+    const ts = chartRef.current?.timeScale()
+    if (l === null || !ts) return null
+    // logicalToCoordinate needs whole numbers, so interpolate between two candles
+    const i = Math.floor(l)
+    const a = ts.logicalToCoordinate(i as never)
+    const b = ts.logicalToCoordinate((i + 1) as never)
+    return a === null || b === null ? null : a + (b - a) * (l - i)
   }
-
-  const yFromPrice = (p: number): number | null => {
-    const y = candleRef.current?.priceToCoordinate(p)
-    return y === null || y === undefined ? null : Number(y)
+  const yOf = (p: number): number | null => candleRef.current?.priceToCoordinate(p) ?? null
+  const logicalAt = (x: number) => {
+    const ts = chartRef.current!.timeScale()
+    const a = Number(ts.logicalToCoordinate(0 as never) ?? 0)
+    const step = Number(ts.logicalToCoordinate(1 as never) ?? 1) - a || 1
+    return (x - a) / step
   }
+  const priceAt = (y: number) => Number(candleRef.current?.coordinateToPrice(y) ?? 0)
+  const plotW = chartRef.current?.timeScale().width() ?? 0
+  const plotH = Math.max(0, (containerRef.current?.clientHeight ?? 0) - (chartRef.current?.timeScale().height() ?? 0))
 
-  const pointFromClient = (clientX: number, clientY: number) => {
-    const rect = svgRef.current!.getBoundingClientRect()
-    return { x: clientX - rect.left, y: clientY - rect.top }
-  }
-
-  const toData = (x: number, y: number, applyMagnet = false) => {
-    const chart = chartRef.current
-    const series = candleRef.current
-    if (!chart || !series) return null
-    const l = chart.timeScale().coordinateToLogical(x)
-    let price = series.coordinateToPrice(y)
-    if (l === null || price === null) return null
-
-    const arr = dataRef.current
-    if (applyMagnet && magnetSnap && arr.length > 0) {
-      const idx = Math.max(0, Math.min(arr.length - 1, Math.round(Number(l))))
-      const bar = arr[idx]
-      if (bar) {
-        const candidates = [bar.high, bar.low, bar.open, bar.close]
-        let bestP = Number(price)
-        let bestDist = 20 // snap threshold in pixels
-        for (const c of candidates) {
-          const cy = yFromPrice(c)
-          if (cy !== null && Math.abs(cy - y) < bestDist) {
-            bestDist = Math.abs(cy - y)
-            bestP = c
-          }
+  const snapZone = (p: number) => Math.round(p / 5) * 5
+  /** Point in data terms, optionally snapped to the nearest candle high/low/open/close. */
+  const dataAt = (x: number, y: number) => {
+    const l = logicalAt(x)
+    let price = priceAt(y)
+    const bar = dataRef.current[Math.max(0, Math.min(dataRef.current.length - 1, Math.round(l)))]
+    if (magnet && bar) {
+      let best = 20
+      for (const c of [bar.high, bar.low, bar.open, bar.close]) {
+        const d = Math.abs((yOf(c) ?? 1e6) - y)
+        if (d < best) {
+          best = d
+          price = c
         }
-        price = bestP as any
       }
     }
-
-    const t = logicalToTime(Number(l))
-    if (t === null) return null
-    return { time: fromChartTime(Math.round(t)), price: Number(price) }
+    return { time: fromChartTime(Math.round(logicalToTime(l))), price: Math.round(price * 2) / 2 }
+  }
+  const drawPx = (d: ChartDrawing) => {
+    const x1 = xOf(toChartTime(d.time1))
+    const x2 = xOf(toChartTime(d.time2))
+    const y1 = yOf(d.price1)
+    const y2 = yOf(d.price2)
+    return x1 === null || x2 === null || y1 === null || y2 === null ? null : { x1, x2, y1, y2 }
   }
 
-  // ---------------------------------------------------------------- unified pointer drag & draw (Desktop + Mobile Touch)
-  const [dragState, setDragState] = useState<{
-    id: string
-    handle: string
-    startX: number
-    startY: number
-    origDrawing: ChartDrawing
-    baseList: ChartDrawing[]
-  } | null>(null)
-
-  const startDrag = (e: React.PointerEvent, d: ChartDrawing, handle: string) => {
-    if (!editable || tool !== 'cursor') return
-    e.stopPropagation()
-    e.preventDefault()
-    setSelectedId(d.id)
-    const { x, y } = pointFromClient(e.clientX, e.clientY)
-    setUndoStack((prev) => [...prev.slice(-29), drawings])
-    setRedoStack([])
-    setDragState({
-      id: d.id,
-      handle,
-      startX: x,
-      startY: y,
-      origDrawing: { ...d },
-      baseList: drawings,
-    })
-  }
-
+  // ---------------------------------------------------------------- keep zones in view
+  const [dragging, setDragging] = useState(false)
+  const levelKey = levels.map((z) => `${z.from}-${z.to}`).join() + invalidation
   useEffect(() => {
-    if (!dragState) return
-
-    const handleWindowMove = (e: PointerEvent) => {
-      if (!svgRef.current) return
-      const rect = svgRef.current.getBoundingClientRect()
-      const curX = e.clientX - rect.left
-      const curY = e.clientY - rect.top
-
-      const curData = toData(curX, curY, true)
-      const startData = toData(dragState.startX, dragState.startY, false)
-      if (!curData || !startData) return
-
-      const dTime = curData.time - startData.time
-      const dPrice = curData.price - startData.price
-      const orig = dragState.origDrawing
-
-      const updated = dragState.baseList.map((d) => {
-        if (d.id !== dragState.id) return d
-
-        if (dragState.handle === 'body' || dragState.handle === 'text') {
-          return {
-            ...d,
-            time1: orig.time1 + dTime,
-            price1: orig.price1 + dPrice,
-            time2: orig.time2 + dTime,
-            price2: orig.price2 + dPrice,
-          }
-        }
-        if (dragState.handle === 'hline') {
-          return {
-            ...d,
-            price1: orig.price1 + dPrice,
-            price2: orig.price2 + dPrice,
-          }
-        }
-        if (dragState.handle === 'p1') {
-          return {
-            ...d,
-            time1: orig.time1 + dTime,
-            price1: orig.price1 + dPrice,
-          }
-        }
-        if (dragState.handle === 'p2') {
-          return {
-            ...d,
-            time2: orig.time2 + dTime,
-            price2: orig.price2 + dPrice,
-          }
-        }
-        if (d.type === 'zone' || d.type === 'fib') {
-          const isP1Higher = orig.price1 >= orig.price2
-          const isP1Earlier = orig.time1 <= orig.time2
-
-          let newTime1 = orig.time1
-          let newPrice1 = orig.price1
-          let newTime2 = orig.time2
-          let newPrice2 = orig.price2
-
-          if (dragState.handle === 'top' || dragState.handle === 'nw' || dragState.handle === 'ne') {
-            if (isP1Higher) newPrice1 = orig.price1 + dPrice
-            else newPrice2 = orig.price2 + dPrice
-          }
-          if (dragState.handle === 'bottom' || dragState.handle === 'sw' || dragState.handle === 'se') {
-            if (isP1Higher) newPrice2 = orig.price2 + dPrice
-            else newPrice1 = orig.price1 + dPrice
-          }
-          if (dragState.handle === 'left' || dragState.handle === 'nw' || dragState.handle === 'sw') {
-            if (isP1Earlier) newTime1 = orig.time1 + dTime
-            else newTime2 = orig.time2 + dTime
-          }
-          if (dragState.handle === 'right' || dragState.handle === 'ne' || dragState.handle === 'se') {
-            if (isP1Earlier) newTime2 = orig.time2 + dTime
-            else newTime1 = orig.time1 + dTime
-          }
-
-          return {
-            ...d,
-            time1: newTime1,
-            price1: newPrice1,
-            time2: newTime2,
-            price2: newPrice2,
-          }
-        }
-
-        return d
+    const s = candleRef.current
+    if (!s || dragging) return
+    const marks = showZones ? [...levels.map((z) => [lo(z), hi(z)]), [invalidation ?? 0, invalidation ?? 0]].filter(([a]) => a > 0) : []
+    s.applyOptions({
+      // Nearby levels stretch the automatic price scale; far ones would squash the candles
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+        const info = original()
+        if (!info?.priceRange) return info
+        let { minValue, maxValue } = info.priceRange
+        const reach = Math.max((maxValue - minValue) * 0.8, maxValue * 0.004)
+        const near = marks.filter(([a, b]) => b > info.priceRange!.minValue - reach && a < info.priceRange!.maxValue + reach).flat()
+        minValue = Math.min(minValue, ...near)
+        maxValue = Math.max(maxValue, ...near)
+        return { ...info, priceRange: { minValue, maxValue } }
+      },
+    })
+    let line: IPriceLine | null = null
+    if (showZones && invalidation)
+      line = s.createPriceLine({
+        price: invalidation,
+        color: '#FFAE52',
+        lineVisible: false,
+        axisLabelVisible: true,
+        axisLabelColor: '#FFAE52',
+        axisLabelTextColor: '#08070F',
+        title: '',
       })
-
-      onDrawingsChange?.(updated)
-    }
-
-    const handleWindowUp = () => {
-      setDragState(null)
-    }
-
-    window.addEventListener('pointermove', handleWindowMove)
-    window.addEventListener('pointerup', handleWindowUp)
     return () => {
-      window.removeEventListener('pointermove', handleWindowMove)
-      window.removeEventListener('pointerup', handleWindowUp)
+      if (line && candleRef.current === s) s.removePriceLine(line)
     }
-  }, [dragState, onDrawingsChange])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [levelKey, showZones, dragging])
 
-  const selectTool = (nextTool: Tool) => {
-    setTool(nextTool)
-    if (nextTool !== 'cursor') {
-      setActiveColor(defaultColorForTool(nextTool))
+  // ---------------------------------------------------------------- admin: pointer work
+  // Runs before the chart sees a press. A press that hits a grip, a drawing or an active
+  // tool is ours; everything else stays with the chart, so drag, pinch and wheel feel native.
+  const drag = useRef<Drag | null>(null)
+  const half = useRef<string | null>(null)
+  const began = useRef(false)
+
+  const begin = () => {
+    if (began.current) return
+    began.current = true
+    editing?.onBegin()
+  }
+  const patchDrawing = (id: string, f: (d: ChartDrawing) => ChartDrawing) =>
+    editing?.onDrawings(drawings.map((d) => (d.id === id ? f(d) : d)))
+
+  const pickTool = (t: Tool) => {
+    if (half.current) {
+      editing?.onDrawings(drawings.filter((d) => d.id !== half.current))
+      half.current = null
+      setWaiting(false)
     }
+    setTool(t)
+    setSelectedId(null)
+    setIndOpen(false)
+    setViewOpen(false)
   }
 
-  const onSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!editable) return
+  const hitDrawing = (x: number, y: number): { id: string; kind: 'draw-a' | 'draw-b' | 'draw-move' } | null => {
+    const near = (x1: number, y1: number, x2: number, y2: number) => {
+      const dx = x2 - x1
+      const dy = y2 - y1
+      const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)))
+      return Math.hypot(x - x1 - t * dx, y - y1 - t * dy)
+    }
+    for (const d of [...drawings].reverse()) {
+      const q = drawPx(d)
+      if (!q) continue
+      const { x1, x2, y1, y2 } = q
+      const l = Math.min(x1, x2)
+      const r = Math.max(x1, x2)
+      const two = d.type !== 'hline' && d.type !== 'text'
+      if (selectedId === d.id && two) {
+        if (Math.hypot(x - x1, y - y1) < 18) return { id: d.id, kind: 'draw-a' }
+        if (Math.hypot(x - x2, y - y2) < 18) return { id: d.id, kind: 'draw-b' }
+      }
+      const ok =
+        d.type === 'hline'
+          ? Math.abs(y - y1) < 9
+          : d.type === 'text'
+            ? x > x1 - 10 && x < x1 + 16 + (d.text || 'Text').length * 7 && Math.abs(y - y1 + 4) < 15
+            : d.type === 'zone'
+              ? Math.min(near(x1, y1, x2, y1), near(x1, y2, x2, y2), near(x1, y1, x1, y2), near(x2, y1, x2, y2)) < 9 ||
+                (selectedId === d.id && x > l && x < r && y > Math.min(y1, y2) && y < Math.max(y1, y2))
+              : d.type === 'fib'
+                ? x > l && x < r && FIBS.some((f) => Math.abs(y - (y1 + (y2 - y1) * f)) < 7)
+                : near(x1, y1, x2, y2) < 10
+      if (ok) return { id: d.id, kind: 'draw-move' }
+    }
+    return null
+  }
+  const hitLevel = (y: number, reach: number): { kind: 'zone-top' | 'zone-bottom' | 'zone-move' | 'inv'; id: string } | null => {
+    if (!showZones) return null
+    let best: ReturnType<typeof hitLevel> = null
+    let dist = reach
+    const test = (p: number, kind: 'zone-top' | 'zone-bottom' | 'inv', id: string) => {
+      const d = Math.abs((yOf(p) ?? 1e6) - y)
+      if (d < dist) {
+        dist = d
+        best = { kind, id }
+      }
+    }
+    if (invalidation) test(invalidation, 'inv', 'inv')
+    for (const z of levels) {
+      test(hi(z), 'zone-top', z.id)
+      test(lo(z), 'zone-bottom', z.id)
+    }
+    if (best) return best
+    const body = zoneUnder(y)
+    return body && body.id === touched ? { kind: 'zone-move', id: body.id } : null
+  }
+  const zoneUnder = (y: number) => {
+    const p = priceAt(y)
+    return levels.find((z) => p >= lo(z) && p <= hi(z)) || null
+  }
+
+  /** Returns true when the press belongs to a tool or a grip. */
+  const onDown = (x: number, y: number, touch: boolean): boolean => {
+    if (!editing || !dataRef.current.length || x > plotW || y > plotH) return false
+    began.current = false
     if (tool === 'cursor') {
+      const d = hitDrawing(x, y)
+      if (d) {
+        drag.current = { kind: d.kind, id: d.id, l: logicalAt(x), p: priceAt(y), d: drawings.find((q) => q.id === d.id)! }
+        setSelectedId(d.id)
+        return true
+      }
       setSelectedId(null)
-      return
-    }
-    e.preventDefault()
-    const { x, y } = pointFromClient(e.clientX, e.clientY)
-
-    if (tool === 'text') {
-      const d = toData(x, y, true)
-      if (d) {
-        setPendingTextAnchor({ time: d.time, price: d.price, x, y, value: '' })
+      const z = hitLevel(y, touch ? 16 : 8)
+      if (!z) return false
+      if (z.kind === 'inv') drag.current = { kind: 'inv', from: priceAt(y), inv: invalidation! }
+      else {
+        drag.current = { kind: z.kind, id: z.id, from: priceAt(y), z: levels.find((q) => q.id === z.id)! }
+        setTouched(z.id)
       }
+      setDragging(true)
+      return true
+    }
+    if ((tool === 'bull' || tool === 'bear') && levels.filter((z) => z.type === tool).length >= MAX_ZONES[tool]) {
+      toast.info(`You can have ${MAX_ZONES[tool]} ${LEVEL[tool].short.toLowerCase()} zones. Remove one first.`)
       setTool('cursor')
-      return
+      return true
     }
-
-    if (tool === 'hline') {
-      const d = toData(x, y, true)
-      if (d) {
-        const id = `d_${Date.now()}`
-        pushCommit([
-          ...drawings,
-          {
-            id,
-            type: 'hline',
-            time1: d.time,
-            price1: d.price,
-            time2: d.time,
-            price2: d.price,
-            color: activeColor,
-            lineStyle: 'dashed',
-          },
-        ])
-        setSelectedId(id)
-      }
-      setTool('cursor')
-      return
+    begin()
+    if (tool === 'inv') {
+      const at = snapZone(priceAt(y))
+      editing.onInvalidation(at)
+      drag.current = { kind: 'inv', from: at, inv: at }
+      setDragging(true)
+      return true
     }
-
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId)
-    } catch {
-      /* ignore */
+    if (isLevelTool(tool)) {
+      const at = snapZone(priceAt(y))
+      const id = `z${Date.now()}`
+      // Members see one liquidity zone, so a new one takes its place
+      const base = tool === 'liq' ? levels.filter((z) => z.type !== 'liq') : levels
+      drag.current = { kind: 'zone-new', id, at, y, base, type: tool }
+      editing.onLevels([...base, { id, type: tool, from: at, to: at }])
+      setTouched(id)
+      setDragging(true)
+      return true
     }
-    setDraft({ type: tool, x1: x, y1: y, x2: x, y2: y })
-  }
-
-  const onSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!draft) return
-    const { x, y } = pointFromClient(e.clientX, e.clientY)
-    setDraft({ ...draft, x2: x, y2: y })
-  }
-
-  const onSvgPointerUp = () => {
-    if (!draft) return
-    const a = toData(draft.x1, draft.y1, true)
-    const b = toData(draft.x2, draft.y2, true)
-    if (a && b && (Math.abs(draft.x2 - draft.x1) > 4 || Math.abs(draft.y2 - draft.y1) > 4)) {
-      const id = `d_${Date.now()}`
-      pushCommit([
-        ...drawings,
-        {
-          id,
-          type: draft.type,
-          time1: a.time,
-          price1: a.price,
-          time2: b.time,
-          price2: b.price,
-          color: activeColor,
-          lineStyle: 'solid',
-        },
-      ])
-      setSelectedId(id)
+    const at = dataAt(x, y)
+    if (half.current) {
+      const id = half.current
+      half.current = null
+      setWaiting(false)
+      drag.current = { kind: 'draw-new', id, single: false, second: true, x, y }
+      patchDrawing(id, (d) => ({ ...d, time2: at.time, price2: at.price }))
+      return true
     }
-    setDraft(null)
-    setTool('cursor')
-  }
-
-  const commitPendingText = () => {
-    if (!pendingTextAnchor) return
-    const text = pendingTextAnchor.value.trim()
-    if (text) {
-      const id = `d_${Date.now()}`
-      pushCommit([
-        ...drawings,
-        {
-          id,
-          type: 'text',
-          time1: pendingTextAnchor.time,
-          price1: pendingTextAnchor.price,
-          time2: pendingTextAnchor.time,
-          price2: pendingTextAnchor.price,
-          text,
-          color: activeColor,
-        },
-      ])
-      setSelectedId(id)
-    }
-    setPendingTextAnchor(null)
-  }
-
-  const selectedDrawing = useMemo(
-    () => drawings.find((d) => d.id === selectedId) || null,
-    [drawings, selectedId]
-  )
-
-  const updateSelectedDrawing = (patch: Partial<ChartDrawing>) => {
-    if (!selectedId) return
-    pushCommit(drawings.map((d) => (d.id === selectedId ? { ...d, ...patch } : d)))
-  }
-
-  const duplicateSelectedDrawing = () => {
-    if (!selectedDrawing) return
-    const priceOffset = Math.max(5, Math.abs(selectedDrawing.price1) * 0.0012)
     const id = `d_${Date.now()}`
-    pushCommit([
+    drag.current = { kind: 'draw-new', id, single: tool === 'hline' || tool === 'text', second: false, x, y }
+    editing.onDrawings([
       ...drawings,
       {
-        ...selectedDrawing,
         id,
-        price1: selectedDrawing.price1 + priceOffset,
-        price2: selectedDrawing.price2 + priceOffset,
+        type: tool as DrawingType,
+        time1: at.time,
+        price1: at.price,
+        time2: at.time,
+        price2: at.price,
+        color: DEFAULT_COLOR,
+        lineStyle: tool === 'hline' ? 'dashed' : 'solid',
+        ...(tool === 'text' ? { text: 'Text' } : {}),
       },
     ])
     setSelectedId(id)
+    return true
   }
 
-  const removeDrawing = (id: string) => {
-    if (!editable) return
-    pushCommit(drawings.filter((d) => d.id !== id))
-    if (selectedId === id) setSelectedId(null)
+  const onMove = (x: number, y: number) => {
+    const g = drag.current
+    if (!g || !editing) return
+    const cx = Math.max(0, Math.min(plotW, x))
+    const cy = Math.max(0, Math.min(plotH, y))
+    const p = priceAt(cy)
+    if (g.kind === 'zone-new') {
+      const b = snapZone(p)
+      editing.onLevels([...g.base, { id: g.id, type: g.type, from: Math.min(g.at, b), to: Math.max(g.at, b) }])
+    } else if (g.kind === 'inv') {
+      const next = snapZone(g.inv + p - g.from)
+      if (next === invalidation) return
+      begin()
+      editing.onInvalidation(next)
+    } else if (g.kind === 'draw-new') {
+      const at = dataAt(cx, cy)
+      patchDrawing(g.id, (d) =>
+        g.single ? { ...d, time1: at.time, price1: at.price, time2: at.time, price2: at.price } : { ...d, time2: at.time, price2: at.price }
+      )
+    } else if (g.kind === 'draw-move') {
+      const dl = logicalAt(cx) - g.l
+      const dp = p - g.p
+      if (!began.current && Math.abs(dl) < 0.2 && Math.abs((yOf(g.p) ?? 0) - cy) < 3) return
+      begin()
+      const shift = (t: number) => fromChartTime(Math.round(logicalToTime((timeToLogical(toChartTime(t)) ?? 0) + dl)))
+      const price = (v: number) => Math.round((v + dp) * 2) / 2
+      patchDrawing(g.id, (d) => ({ ...d, time1: shift(g.d.time1), time2: shift(g.d.time2), price1: price(g.d.price1), price2: price(g.d.price2) }))
+    } else if (g.kind === 'draw-a' || g.kind === 'draw-b') {
+      begin()
+      const at = dataAt(cx, cy)
+      patchDrawing(g.id, (d) => (g.kind === 'draw-a' ? { ...d, time1: at.time, price1: at.price } : { ...d, time2: at.time, price2: at.price }))
+    } else {
+      const by = snapZone(p - g.from)
+      const a = lo(g.z)
+      const b = hi(g.z)
+      const next =
+        g.kind === 'zone-top'
+          ? { from: a, to: Math.max(a + 5, snapZone(b + p - g.from)) }
+          : g.kind === 'zone-bottom'
+            ? { from: Math.min(b - 5, snapZone(a + p - g.from)), to: b }
+            : { from: a + by, to: b + by }
+      const now = levels.find((z) => z.id === g.id)
+      if (!now || (lo(now) === next.from && hi(now) === next.to)) return
+      begin()
+      editing.onLevels(levels.map((z) => (z.id === g.id ? { ...z, ...next } : z)))
+    }
   }
 
-  // ---------------------------------------------------------------- derived
-  const plotWidth = chartRef.current ? chartRef.current.timeScale().width() : 0
-  const lastCandle = dataRef.current[dataRef.current.length - 1]
-  const shown =
-    hover ||
-    (lastCandle
-      ? {
-          open: lastCandle.open,
-          high: lastCandle.high,
-          low: lastCandle.low,
-          close: lastCandle.close,
-          volume: lastCandle.volume,
-        }
-      : null)
-  const liveLtp = quote?.ltp ?? lastCandle?.close
-  const priceY = liveLtp !== undefined ? yFromPrice(liveLtp) : null
-  const change = quote ? quote.change : 0
-  const changePct = quote ? quote.changePercent : 0
-  const isUp = change >= 0
-  const marketOpenNow = isMarketOpenIST()
-  const fromAlice = meta?.source === 'aliceblue'
-  const invalidation = useMemo(() => {
-    const n =
-      typeof invalidationLevel === 'number'
-        ? invalidationLevel
-        : parseFloat(String(invalidationLevel ?? ''))
-    return Number.isFinite(n) && n > 0 ? n : null
-  }, [invalidationLevel])
+  const onUp = (x: number, y: number) => {
+    const g = drag.current
+    drag.current = null
+    setDragging(false)
+    if (!g || !editing) return
+    if (g.kind === 'draw-new') {
+      if (!g.single && !g.second && Math.hypot(x - g.x, y - g.y) < 6) {
+        half.current = g.id
+        setWaiting(true)
+        return
+      }
+      setTool('cursor')
+    } else if (g.kind === 'zone-new') {
+      const z = levels.find((q) => q.id === g.id)
+      if (z && hi(z) - lo(z) < 10) {
+        const pad = Math.max(5, snapZone(g.at * 0.001))
+        editing.onLevels(levels.map((q) => (q.id === g.id ? { ...q, from: g.at - pad, to: g.at + pad } : q)))
+      }
+      setTool('cursor')
+    } else if (g.kind === 'inv') setTool('cursor')
+  }
 
-  const zones: Array<{ z: ZoneDefinition | undefined; color: string; label: string }> = useMemo(() => {
-    const list: Array<{ z: ZoneDefinition | undefined; color: string; label: string }> = []
-
-    const bZones: ZoneDefinition[] = []
-    if (bullishZones && bullishZones.length > 0) {
-      bZones.push(...bullishZones.filter(validZone))
-    } else if (validZone(bullishZone)) {
-      bZones.push(bullishZone!)
+  const handlers = useRef({ onDown, onMove, onUp, hover: (_x: number, _y: number) => {}, click: (_y: number) => {} })
+  handlers.current = {
+    onDown,
+    onMove,
+    onUp,
+    hover: (x, y) => {
+      if (tool !== 'cursor') return setCursor('crosshair')
+      if (x > plotW || y > plotH) return setCursor('')
+      const d = hitDrawing(x, y)
+      const z = d ? null : hitLevel(y, 8)
+      setCursor(d ? (d.kind === 'draw-move' ? 'move' : 'grab') : z ? (z.kind === 'zone-move' ? 'grab' : 'ns-resize') : '')
+    },
+    click: (y) => setTouched(zoneUnder(y)?.id ?? null),
+  }
+  const stageRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || !editable) return
+    let mine: number | null = null
+    let press: { x: number; y: number } | null = null
+    const at = (e: PointerEvent) => {
+      const r = el.getBoundingClientRect()
+      return { x: e.clientX - r.left, y: e.clientY - r.top }
     }
-    bZones.forEach((z, i) => {
-      list.push({
-        z,
-        color: '#22C55E',
-        label: z.label || (bZones.length > 1 ? `Demand / Bullish Zone ${i + 1}` : 'Demand / Bullish Zone'),
-      })
-    })
-
-    const beZones: ZoneDefinition[] = []
-    if (bearishZones && bearishZones.length > 0) {
-      beZones.push(...bearishZones.filter(validZone))
-    } else if (validZone(bearishZone)) {
-      beZones.push(bearishZone!)
+    const down = (e: PointerEvent) => {
+      if (mine !== null || e.button > 0) return
+      const p = at(e)
+      press = p
+      if (!handlers.current.onDown(p.x, p.y, e.pointerType === 'touch')) return
+      mine = e.pointerId
+      try {
+        el.setPointerCapture(e.pointerId)
+      } catch {
+        /* the pointer is already gone */
+      }
     }
-    beZones.forEach((z, i) => {
-      list.push({
-        z,
-        color: '#EF4444',
-        label: z.label || (beZones.length > 1 ? `Supply / Bearish Zone ${i + 1}` : 'Supply / Bearish Zone'),
-      })
-    })
-
-    if (validZone(liquidityZone)) {
-      list.push({
-        z: liquidityZone,
-        color: '#A855F7',
-        label: liquidityZone!.label || 'Liquidity Zone',
-      })
+    const move = (e: PointerEvent) => {
+      const p = at(e)
+      if (mine === e.pointerId) handlers.current.onMove(p.x, p.y)
+      else if (e.pointerType === 'mouse' && !e.buttons) handlers.current.hover(p.x, p.y)
     }
+    const up = (e: PointerEvent) => {
+      const p = at(e)
+      if (mine === e.pointerId) {
+        mine = null
+        handlers.current.onUp(p.x, p.y)
+      } else if (press && Math.hypot(p.x - press.x, p.y - press.y) < 5) handlers.current.click(p.y)
+      press = null
+    }
+    // The chart listens to mouse and touch events, which follow the pointer event
+    const block = (e: Event) => {
+      if (mine === null) return
+      e.stopPropagation()
+      if (e.cancelable) e.preventDefault()
+    }
+    el.addEventListener('pointerdown', down, true)
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', up)
+    for (const t of ['mousedown', 'touchstart', 'touchmove']) el.addEventListener(t, block, { capture: true, passive: false })
+    return () => {
+      el.removeEventListener('pointerdown', down, true)
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', up)
+      el.removeEventListener('pointercancel', up)
+      for (const t of ['mousedown', 'touchstart', 'touchmove']) el.removeEventListener(t, block, true)
+    }
+  }, [editable])
 
-    return list
-  }, [bullishZone, bullishZones, bearishZone, bearishZones, liquidityZone])
+  const selected = drawings.find((d) => d.id === selectedId) || null
+  const changeSelected = (patch: Partial<ChartDrawing>) => {
+    editing?.onBegin()
+    patchDrawing(selected!.id, (d) => ({ ...d, ...patch }))
+  }
+  const removeSelected = () => {
+    editing?.onBegin()
+    editing?.onDrawings(drawings.filter((d) => d.id !== selectedId))
+    setSelectedId(null)
+  }
 
-  const toolBtn = (t: Tool, icon: React.ReactNode, title: string) => (
+  // ---------------------------------------------------------------- keyboard
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (viewOpen || indOpen) {
+        setViewOpen(false)
+        setIndOpen(false)
+      } else if (tool !== 'cursor') pickTool('cursor')
+      else if (selectedId) setSelectedId(null)
+      else setFullscreen(false)
+      return
+    }
+    const tag = (e.target as HTMLElement | null)?.tagName
+    if (!editing || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+    const key = e.key.toLowerCase()
+    if ((key === 'delete' || key === 'backspace') && selectedId) {
+      e.preventDefault()
+      removeSelected()
+    } else if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
+      e.preventDefault()
+      if (key === 'y' || e.shiftKey) editing.onRedo()
+      else editing.onUndo()
+    }
+  }
+  const keyRef = useRef(onKey)
+  keyRef.current = onKey
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => keyRef.current(e)
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
+  useEffect(() => {
+    if (!fullscreen) return
+    const old = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = old
+    }
+  }, [fullscreen])
+
+  // ---------------------------------------------------------------- view helpers
+  const changeView = (tf: Timeframe, r: RangeKey) => {
+    setTimeframe(tf)
+    setRange(r)
+    setViewOpen(false)
+    onViewChange?.({ timeframe: tf, range: r })
+  }
+  const zoom = (f: number) => {
+    const ts = chartRef.current?.timeScale()
+    const r = ts?.getVisibleLogicalRange()
+    if (ts && r) ts.setVisibleLogicalRange({ from: r.to - (r.to - r.from) * f, to: r.to })
+  }
+
+  const rows = dataRef.current
+  const last = rows[rows.length - 1]
+  const lastX = last ? xOf(last.time) : null
+  const lastY = last ? yOf(last.close) : null
+  const live = isMarketOpenIST() && meta?.marketOpen !== false && !error
+  const bar = hover || last
+  const pivotDays = useMemo(
+    () => (needDaily && INTRADAY.includes(timeframe) ? dayLevels(dataRef.current, daily) : []),
+    // `loading` and `wipe` change when a new set of candles arrives
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [needDaily, timeframe, daily, loading, wipe, last?.time]
+  )
+  const highlighted = hot ?? (editable ? touched : null)
+
+  const pivotShapes = pivotDays.map((d) => {
+    const x1 = xOf(d.start)
+    const x2 = d.end === null ? plotW : xOf(d.end)
+    if (x1 === null || x2 === null || x2 < 0 || x1 > plotW) return null
+    const row = (p: number, color: string, t: string, dash = '5 4') => {
+      const y = yOf(p)
+      return y === null ? null : (
+        <g key={t}>
+          <line x1={x1} x2={x2} y1={y} y2={y} stroke={color} strokeDasharray={dash} strokeOpacity={0.85} />
+          {d.end === null && (
+            <text x={plotW - 5} y={y - 3} textAnchor="end" fill={color} fontSize={10.5} fontWeight={800} stroke="#08070F" strokeWidth={3} paintOrder="stroke">
+              {t}
+            </text>
+          )}
+        </g>
+      )
+    }
+    const top = yOf(d.tc)
+    const bottom = yOf(d.bc)
+    return (
+      <g key={d.start}>
+        {indicators.cpr && top !== null && bottom !== null && (
+          <>
+            <rect x={x1} y={top} width={Math.max(0, x2 - x1)} height={Math.max(1, bottom - top)} fill="#F2D16B" fillOpacity={0.1} />
+            {row(d.tc, '#F2D16B', 'TC', '0')}
+            {row(d.bc, '#F2D16B', 'BC', '0')}
+          </>
+        )}
+        {row(d.p, '#F2D16B', 'P')}
+        {indicators.piv && d.r.map((p, i) => row(p, '#FF9DB0', `R${i + 1}`))}
+        {indicators.piv && d.s.map((p, i) => row(p, '#7BE8C8', `S${i + 1}`))}
+      </g>
+    )
+  })
+
+  const railBtn = (t: Tool, icon: React.ReactNode, title: string) => (
     <button
       key={t}
       type="button"
       title={title}
-      onClick={() => selectTool(t)}
-      className={`p-1.5 rounded-md transition-all ${
-        tool === t
-          ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/30'
-          : 'text-slate-400 hover:text-white hover:bg-[#1A2234]'
+      aria-label={title}
+      aria-pressed={tool === t}
+      onClick={() => pickTool(t)}
+      className={`grid h-11 w-11 flex-none place-items-center rounded-[9px] transition-colors lg:h-[39px] lg:w-[39px] ${
+        tool === t ? 'bg-[#2C2550] text-white' : 'text-[#A9A4C4] hover:bg-[#1B172C] hover:text-white'
       }`}
     >
       {icon}
     </button>
   )
 
-  const renderDrawing = (d: ChartDrawing, preview = false) => {
-    const x1 = xFromUnix(d.time1)
-    const y1 = yFromPrice(d.price1)
-    const x2 = xFromUnix(d.time2)
-    const y2 = yFromPrice(d.price2)
-    const interactive = editable && !preview && tool === 'cursor'
-    const isSelected = editable && !preview && selectedId === d.id
-    const strokeColor = d.color || defaultColorForTool(d.type)
-    const dash = d.lineStyle === 'dashed' ? '6 4' : undefined
-
-    if (d.type === 'hline') {
-      if (y1 === null) return null
-      const hDash = d.lineStyle === 'solid' ? undefined : '6 4'
-      const tag = d.label || d.text ? `${d.label || d.text} · ${fmtPrice(d.price1)}` : fmtPrice(d.price1)
-      return (
-        <g key={d.id}>
-          <line
-            x1={0}
-            x2={plotWidth}
-            y1={y1}
-            y2={y1}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? 2.4 : 1.6}
-            strokeDasharray={hDash}
-          />
-          <line
-            x1={0}
-            x2={plotWidth}
-            y1={y1}
-            y2={y1}
-            stroke="transparent"
-            strokeWidth={16}
-            style={
-              interactive ? { pointerEvents: 'stroke', cursor: 'ns-resize' } : { pointerEvents: 'none' }
-            }
-            onPointerDown={(e) => startDrag(e, d, 'hline')}
-            onDoubleClick={() => removeDrawing(d.id)}
-          />
-          <rect
-            x={8}
-            y={y1 - 17}
-            width={Math.max(58, tag.length * 6.4 + 12)}
-            height={15}
-            rx={3}
-            fill="#0B0F1A"
-            fillOpacity={0.9}
-            stroke={strokeColor}
-            strokeOpacity={0.6}
-            strokeWidth={1}
-          />
-          <text x={14} y={y1 - 6} fill={strokeColor} fontSize={10} fontWeight={700}>
-            {tag}
-          </text>
-        </g>
-      )
-    }
-
-    if (d.type === 'text') {
-      if (x1 === null || y1 === null) return null
-      const content = d.text || d.label || 'Note'
-      return (
-        <g
-          key={d.id}
-          style={interactive ? { pointerEvents: 'all', cursor: 'move' } : { pointerEvents: 'none' }}
-          onPointerDown={(e) => startDrag(e, d, 'text')}
-          onDoubleClick={() => removeDrawing(d.id)}
-        >
-          <rect
-            x={x1 - 6}
-            y={y1 - 16}
-            width={Math.max(40, content.length * 6.8 + 14)}
-            height={22}
-            rx={5}
-            fill="#0E1424"
-            fillOpacity={0.92}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? 2 : 1.2}
-          />
-          <text x={x1 + 1} y={y1 - 1} fill="#F1F5F9" fontSize={11} fontWeight={700}>
-            {content}
-          </text>
-        </g>
-      )
-    }
-
-    if (x1 === null || y1 === null || x2 === null || y2 === null) return null
-
-    if (d.type === 'fib') {
-      const minX = Math.min(x1, x2)
-      const maxX = Math.max(x1, x2)
-      const w = Math.max(36, maxX - minX)
-      const pSpan = d.price2 - d.price1
-
-      const y05 = yFromPrice(d.price1 + pSpan * 0.5)
-      const y618 = yFromPrice(d.price1 + pSpan * 0.618)
-
-      return (
-        <g key={d.id}>
-          {/* Shaded Golden Pocket (0.5 - 0.618) */}
-          {y05 !== null && y618 !== null && (
-            <rect
-              x={minX}
-              y={Math.min(y05, y618)}
-              width={w}
-              height={Math.max(2, Math.abs(y618 - y05))}
-              fill="#EC4899"
-              fillOpacity={0.12}
-            />
-          )}
-          {/* Diagonal anchor guide */}
-          <line
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            stroke={strokeColor}
-            strokeOpacity={0.45}
-            strokeWidth={1}
-            strokeDasharray="4 4"
-            style={interactive ? { pointerEvents: 'stroke', cursor: 'move' } : { pointerEvents: 'none' }}
-            onPointerDown={(e) => startDrag(e, d, 'body')}
-            onDoubleClick={() => removeDrawing(d.id)}
-          />
-          {FIB_LEVELS.map((lvl) => {
-            const lp = d.price1 + pSpan * lvl.ratio
-            const ly = yFromPrice(lp)
-            if (ly === null) return null
-            return (
-              <g key={lvl.label}>
-                <line
-                  x1={minX}
-                  x2={minX + w}
-                  y1={ly}
-                  y2={ly}
-                  stroke={lvl.color}
-                  strokeWidth={lvl.ratio === 0.618 || lvl.ratio === 0.5 ? 1.6 : 1.1}
-                  strokeOpacity={0.9}
-                />
-                <text
-                  x={minX + 4}
-                  y={ly - 3}
-                  fill={lvl.color}
-                  fontSize={9.5}
-                  fontWeight={700}
-                >
-                  {lvl.label} ({fmtPrice(lp)})
-                </text>
-              </g>
-            )
-          })}
-          {interactive && (
-            <>
-              <circle
-                cx={x1}
-                cy={y1}
-                r={5.5}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                style={{ pointerEvents: 'all', cursor: 'grab' }}
-                onPointerDown={(e) => startDrag(e, d, 'p1')}
-              />
-              <circle
-                cx={x2}
-                cy={y2}
-                r={5.5}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                style={{ pointerEvents: 'all', cursor: 'grab' }}
-                onPointerDown={(e) => startDrag(e, d, 'p2')}
-              />
-            </>
-          )}
-        </g>
-      )
-    }
-
-    if (d.type === 'zone') {
-      const minX = Math.min(x1, x2)
-      const maxX = Math.max(x1, x2)
-      const minY = Math.min(y1, y2)
-      const maxY = Math.max(y1, y2)
-      const w = Math.max(4, maxX - minX)
-      const h = Math.max(4, maxY - minY)
-      const hiPrice = Math.max(d.price1, d.price2)
-      const loPrice = Math.min(d.price1, d.price2)
-      const zoneTitle = d.label || d.text || `${fmtPrice(loPrice)} – ${fmtPrice(hiPrice)}`
-
-      return (
-        <g key={d.id}>
-          <rect
-            x={minX}
-            y={minY}
-            width={w}
-            height={h}
-            fill={strokeColor}
-            fillOpacity={isSelected ? 0.24 : 0.16}
-            stroke={strokeColor}
-            strokeWidth={isSelected ? 2.2 : 1.5}
-            strokeDasharray={dash}
-            style={interactive ? { pointerEvents: 'all', cursor: 'move' } : { pointerEvents: 'none' }}
-            onPointerDown={(e) => startDrag(e, d, 'body')}
-            onDoubleClick={() => removeDrawing(d.id)}
-          />
-          {w > 48 && h > 16 && (
-            <text
-              x={minX + 6}
-              y={minY + 13}
-              fill={strokeColor}
-              fontSize={10}
-              fontWeight={700}
-              style={{ pointerEvents: 'none' }}
-            >
-              {zoneTitle}
-            </text>
-          )}
-
-          {interactive && (isSelected || true) && (
-            <>
-              <circle
-                cx={minX}
-                cy={minY}
-                r={5}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                style={{ pointerEvents: 'all', cursor: 'nwse-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'nw')}
-              />
-              <circle
-                cx={maxX}
-                cy={minY}
-                r={5}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                style={{ pointerEvents: 'all', cursor: 'nesw-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'ne')}
-              />
-              <circle
-                cx={minX}
-                cy={maxY}
-                r={5}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                style={{ pointerEvents: 'all', cursor: 'nesw-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'sw')}
-              />
-              <circle
-                cx={maxX}
-                cy={maxY}
-                r={5}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                style={{ pointerEvents: 'all', cursor: 'nwse-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'se')}
-              />
-              <circle
-                cx={(minX + maxX) / 2}
-                cy={minY}
-                r={4}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={1.5}
-                style={{ pointerEvents: 'all', cursor: 'ns-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'top')}
-              />
-              <circle
-                cx={(minX + maxX) / 2}
-                cy={maxY}
-                r={4}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={1.5}
-                style={{ pointerEvents: 'all', cursor: 'ns-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'bottom')}
-              />
-              <circle
-                cx={minX}
-                cy={(minY + maxY) / 2}
-                r={4}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={1.5}
-                style={{ pointerEvents: 'all', cursor: 'ew-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'left')}
-              />
-              <circle
-                cx={maxX}
-                cy={(minY + maxY) / 2}
-                r={4}
-                fill={strokeColor}
-                stroke="#FFFFFF"
-                strokeWidth={1.5}
-                style={{ pointerEvents: 'all', cursor: 'ew-resize' }}
-                onPointerDown={(e) => startDrag(e, d, 'right')}
-              />
-            </>
-          )}
-        </g>
-      )
-    }
-
-    // Trendline or Arrow
-    const angle = Math.atan2(y2 - y1, x2 - x1)
-    const headLen = 11
-    const arrowPts =
-      d.type === 'arrow'
-        ? `${x2},${y2} ${x2 - headLen * Math.cos(angle - Math.PI / 6)},${
-            y2 - headLen * Math.sin(angle - Math.PI / 6)
-          } ${x2 - headLen * Math.cos(angle + Math.PI / 6)},${
-            y2 - headLen * Math.sin(angle + Math.PI / 6)
-          }`
-        : null
-
-    return (
-      <g key={d.id}>
-        <line
-          x1={x1}
-          y1={y1}
-          x2={x2}
-          y2={y2}
-          stroke={strokeColor}
-          strokeWidth={isSelected ? 3 : 2.3}
-          strokeDasharray={dash}
-        />
-        {arrowPts && <polygon points={arrowPts} fill={strokeColor} />}
-        {(d.label || d.text) && (
-          <text
-            x={(x1 + x2) / 2}
-            y={(y1 + y2) / 2 - 7}
-            textAnchor="middle"
-            fill={strokeColor}
-            fontSize={10}
-            fontWeight={700}
-            stroke="#0A0D16"
-            strokeWidth={2.5}
-            paintOrder="stroke"
-          >
-            {d.label || d.text}
-          </text>
-        )}
-        <line
-          x1={x1}
-          y1={y1}
-          x2={x2}
-          y2={y2}
-          stroke="transparent"
-          strokeWidth={18}
-          style={interactive ? { pointerEvents: 'stroke', cursor: 'move' } : { pointerEvents: 'none' }}
-          onPointerDown={(e) => startDrag(e, d, 'body')}
-          onDoubleClick={() => removeDrawing(d.id)}
-        />
-        {interactive && (
-          <>
-            <circle
-              cx={x1}
-              cy={y1}
-              r={5.5}
-              fill={strokeColor}
-              stroke="#FFFFFF"
-              strokeWidth={2}
-              style={{ pointerEvents: 'all', cursor: 'grab' }}
-              onPointerDown={(e) => startDrag(e, d, 'p1')}
-            />
-            <circle
-              cx={x2}
-              cy={y2}
-              r={5.5}
-              fill={strokeColor}
-              stroke="#FFFFFF"
-              strokeWidth={2}
-              style={{ pointerEvents: 'all', cursor: 'grab' }}
-              onPointerDown={(e) => startDrag(e, d, 'p2')}
-            />
-          </>
-        )}
-      </g>
-    )
-  }
-
-  const draftAsDrawing = (): ChartDrawing | null => {
-    if (!draft) return null
-    const a = toData(draft.x1, draft.y1, true)
-    const b = toData(draft.x2, draft.y2, true)
-    if (!a || !b) return null
-    return {
-      id: 'draft',
-      type: draft.type,
-      time1: a.time,
-      price1: a.price,
-      time2: b.time,
-      price2: b.price,
-      color: activeColor,
-    }
-  }
-
-  const changeView = (tf: Timeframe, r: RangeKey) => {
-    setTimeframe(tf)
-    setRange(r)
-    onViewChange?.({ timeframe: tf, range: r })
-  }
-
-  const resetView = () => {
-    restoringRef.current = true
-    chartRef.current?.timeScale().fitContent()
-    fitNextRef.current = false
-    requestAnimationFrame(() => {
-      restoringRef.current = false
-    })
-    scheduleOverlay()
-  }
-
-  const scrollToLatest = () => {
-    chartRef.current?.timeScale().scrollToRealTime()
-    scheduleOverlay()
-  }
-
   return (
-    <div
-      ref={rootRef}
-      className={`rounded-xl border border-[#1A2234] bg-[#0C1019] overflow-hidden flex flex-col select-none ${
-        fullscreen ? 'fixed inset-0 z-50 rounded-none' : ''
+    <section
+      aria-label={`${symbol} chart`}
+      className={`flex select-none flex-col overflow-hidden border border-[#231F38] bg-[#100E1B] ${
+        fullscreen ? 'fixed inset-0 z-[70] h-[100dvh] border-0' : `relative rounded-[14px] ${className}`
       }`}
-      style={{ height: fullscreen ? '100vh' : height }}
     >
-      {/* Primary Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#1A2234] bg-[#0E1424]">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          <div className="relative">
+      {editing && (
+        <div role="group" aria-label="Mark levels on the chart" className="flex items-center gap-1.5 border-b border-[#1D1930] px-2.5 py-2">
+          {(['bull', 'bear', 'liq', 'inv'] as const).map((t) => (
             <button
+              key={t}
               type="button"
-              onClick={() => allowSymbolChange && setSearchOpen((o) => !o)}
-              className={`flex items-center gap-1.5 text-sm font-bold text-white ${
-                allowSymbolChange ? 'hover:text-indigo-300' : 'cursor-default'
-              }`}
+              aria-pressed={tool === t}
+              onClick={() => pickTool(tool === t ? 'cursor' : t)}
+              className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[9px] border text-[12.5px] font-bold transition-all active:scale-95 lg:min-h-[36px] lg:flex-none lg:px-3 lg:text-[13px] ${
+                tool === t ? 'border-[#7C5CFF] bg-[#2C2550]' : 'border-transparent bg-[#161326] hover:bg-[#1F1A33]'
+              } ${t === 'inv' ? 'c-inv' : LEVEL[t].text}`}
             >
-              {allowSymbolChange && <Search size={13} className="text-slate-400" />}
-              {symbol}
-              <span className="text-[10px] font-medium text-slate-500">
-                {symbol === 'SENSEX' ? 'BSE' : 'NSE'}
-              </span>
+              <span className="ze-dot hidden sm:block" />
+              {t === 'inv' ? 'Invalidation' : LEVEL[t].short}
             </button>
-            {searchOpen && allowSymbolChange && (
-              <div className="absolute z-30 top-full left-0 mt-1 w-64 rounded-lg border border-[#1A2234] bg-[#0E1424] shadow-xl p-2 space-y-1">
-                <input
-                  autoFocus
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Search index / stock (e.g. RELIANCE)"
-                  className="w-full px-2 py-1.5 rounded bg-[#141B2E] border border-[#1A2234] text-xs text-white outline-none focus:border-indigo-500"
-                />
-                <div className="max-h-56 overflow-y-auto">
-                  {(searchText.trim().length < 2
-                    ? QUICK_SYMBOLS.map((s) => ({ symbol: s, ref: s, name: '', exchange: '' }))
-                    : searchResults
-                  ).map((r) => (
-                    <button
-                      type="button"
-                      key={r.ref}
-                      onClick={() => {
-                        onSymbolChange?.(r.ref)
-                        setSearchOpen(false)
-                        setSearchText('')
-                      }}
-                      className="w-full flex items-center justify-between px-2 py-1.5 rounded text-xs text-slate-200 hover:bg-[#1A2234]"
-                    >
-                      <span className="font-semibold">{r.symbol}</span>
-                      <span className="text-[10px] text-slate-500 truncate ml-2">
-                        {r.name} {r.exchange}
-                      </span>
-                    </button>
-                  ))}
-                  {searchText.trim().length >= 2 && searchResults.length === 0 && (
-                    <div className="px-2 py-2 text-[11px] text-slate-500">No matches</div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {liveLtp !== undefined && (
-            <div className="flex items-baseline gap-2 font-mono">
-              <span
-                className={`text-base font-bold px-1.5 py-0.2 rounded transition-all duration-200 ${
-                  tickPulse && tickDir === 'up'
-                    ? 'text-emerald-200 bg-emerald-500/25 ring-1 ring-emerald-400/40'
-                    : tickPulse && tickDir === 'down'
-                    ? 'text-rose-200 bg-rose-500/25 ring-1 ring-rose-400/40'
-                    : tickDir === 'up'
-                    ? 'text-emerald-300 bg-emerald-500/10'
-                    : tickDir === 'down'
-                    ? 'text-rose-300 bg-rose-500/10'
-                    : 'text-white'
-                }`}
-              >
-                {fmtPrice(liveLtp)}
-              </span>
-              {quote && (
-                <span className={`text-xs font-semibold ${isUp ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {isUp ? '+' : ''}
-                  {fmtPrice(change)} ({isUp ? '+' : ''}
-                  {changePct.toFixed(2)}%)
-                </span>
-              )}
-            </div>
-          )}
-
-          <div
-            className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-              fromAlice && marketOpenNow
-                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                : fromAlice
-                ? 'bg-sky-500/15 border-sky-500/30 text-sky-400'
-                : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-            }`}
-          >
-            {fromAlice ? (
-              marketOpenNow ? (
-                <span
-                  className={`w-2 h-2 rounded-full bg-emerald-400 transition-transform ${
-                    tickPulse ? 'scale-125' : 'scale-100'
-                  }`}
-                />
-              ) : (
-                <Wifi size={11} />
-              )
-            ) : (
-              <WifiOff size={11} />
-            )}
-            <span>
-              {fromAlice
-                ? marketOpenNow
-                  ? `LIVE 1s${lastTickTime ? ` · ${lastTickTime}` : ''}`
-                  : 'Alice Blue · Closed'
-                : meta
-                ? 'Backup feed'
-                : 'Connecting…'}
-            </span>
-          </div>
-
-          {shown && (
-            <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono text-slate-400">
-              <span>
-                O <span className="text-white">{fmtPrice(shown.open)}</span>
-              </span>
-              <span>
-                H <span className="text-emerald-400">{fmtPrice(shown.high)}</span>
-              </span>
-              <span>
-                L <span className="text-rose-400">{fmtPrice(shown.low)}</span>
-              </span>
-              <span>
-                C <span className="text-white">{fmtPrice(shown.close)}</span>
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Technical Overlays */}
-          <div className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-lg bg-[#141B2E] border border-[#1A2234]">
-            {(['ema9', 'ema21', 'ema50', 'vwap'] as IndicatorKey[]).map((k) => {
-              const on = indicators[k]
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setIndicators((prev) => ({ ...prev, [k]: !prev[k] }))}
-                  title={`Toggle ${INDICATOR_META[k].label}`}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all flex items-center gap-1 ${
-                    on ? 'bg-[#1F2A44] text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <span
-                    className="w-1.5 h-1.5 rounded-full"
-                    style={{
-                      backgroundColor: INDICATOR_META[k].color,
-                      opacity: on ? 1 : 0.45,
-                    }}
-                  />
-                  {INDICATOR_META[k].label}
-                </button>
-              )
-            })}
-          </div>
-
-          {/* Timeframe Selector */}
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#141B2E] border border-[#1A2234]">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                type="button"
-                key={tf}
-                onClick={() => changeView(tf, range)}
-                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
-                  timeframe === tf ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
-
-          {candleCountdown && (
-            <div
-              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#141B2E] border border-sky-500/30 text-sky-400 font-mono text-[11px] font-bold shadow-sm"
-              title={`Candle close countdown (${timeframe})`}
-            >
-              <Clock size={11} className="text-sky-400 animate-pulse" />
-              <span>{candleCountdown}</span>
-            </div>
-          )}
-
-          {/* Range Selector */}
-          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#141B2E] border border-[#1A2234]">
-            {RANGES.map((r) => (
-              <button
-                type="button"
-                key={r}
-                onClick={() => changeView(timeframe, r)}
-                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
-                  range === r ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {r}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={scrollToLatest}
-            title="Jump to latest live candle"
-            className="p-1.5 rounded text-slate-400 hover:text-emerald-300 hover:bg-[#1A2234]"
-          >
-            <ChevronsRight size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setReloadKey((k) => k + 1)}
-            title="Reload data"
-            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-[#1A2234]"
-          >
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-          </button>
-          <button
-            type="button"
-            onClick={resetView}
-            title="Fit all candles"
-            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-[#1A2234]"
-          >
-            <RotateCcw size={13} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setFullscreen((f) => !f)}
-            title="Fullscreen (Esc to exit)"
-            className="p-1.5 rounded text-slate-400 hover:text-white hover:bg-[#1A2234]"
-          >
-            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-        </div>
-      </div>
-
-      {/* Selected Drawing / Active Tool Inspector Bar (Admin Edit Mode) */}
-      {editable && (selectedDrawing || tool !== 'cursor' || confirmClear) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[#1A2234] bg-[#11182B] text-xs">
-          {confirmClear ? (
-            <div className="flex items-center gap-2 text-rose-300">
-              <span className="font-semibold">Remove all {drawings.length} drawings from this chart?</span>
-              <button
-                type="button"
-                onClick={() => {
-                  pushCommit([])
-                  setSelectedId(null)
-                  setConfirmClear(false)
-                }}
-                className="px-2.5 py-0.5 rounded bg-rose-600 text-white font-bold hover:bg-rose-500"
-              >
-                Yes, Clear All
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmClear(false)}
-                className="px-2.5 py-0.5 rounded bg-[#1A2234] text-slate-300 hover:text-white"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : selectedDrawing ? (
-            <div className="flex flex-wrap items-center gap-2.5 w-full justify-between">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                  {selectedDrawing.type.toUpperCase()}
-                </span>
-
-                {/* Color Swatches */}
-                <div className="flex items-center gap-1">
-                  {DRAWING_COLORS.map((c) => {
-                    const cur = selectedDrawing.color || defaultColorForTool(selectedDrawing.type)
-                    return (
-                      <button
-                        key={c.hex}
-                        type="button"
-                        title={c.name}
-                        onClick={() => updateSelectedDrawing({ color: c.hex })}
-                        className={`w-4 h-4 rounded-full transition-transform ${
-                          cur === c.hex ? 'scale-125 ring-2 ring-white' : 'opacity-75 hover:opacity-100'
-                        }`}
-                        style={{ backgroundColor: c.hex }}
-                      />
-                    )
-                  })}
-                </div>
-
-                {/* Solid / Dashed toggle */}
-                {selectedDrawing.type !== 'text' && selectedDrawing.type !== 'fib' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateSelectedDrawing({
-                        lineStyle: selectedDrawing.lineStyle === 'dashed' ? 'solid' : 'dashed',
-                      })
-                    }
-                    className="px-2 py-0.5 rounded bg-[#1A2234] border border-[#293552] text-[10px] font-semibold text-slate-200 hover:text-white"
-                  >
-                    {selectedDrawing.lineStyle === 'dashed' ? 'Dashed' : 'Solid'}
-                  </button>
-                )}
-
-                {/* Inline Label / Text Editor */}
-                <input
-                  type="text"
-                  value={
-                    selectedDrawing.type === 'text'
-                      ? selectedDrawing.text || ''
-                      : selectedDrawing.label || ''
-                  }
-                  onChange={(e) =>
-                    selectedDrawing.type === 'text'
-                      ? updateSelectedDrawing({ text: e.target.value })
-                      : updateSelectedDrawing({ label: e.target.value })
-                  }
-                  placeholder={
-                    selectedDrawing.type === 'text'
-                      ? 'Edit annotation text...'
-                      : 'Add label (e.g. Demand Zone / Breakout)...'
-                  }
-                  className="px-2 py-0.5 rounded bg-[#0C1019] border border-[#293552] text-xs text-white outline-none focus:border-indigo-500 w-48 sm:w-56"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={duplicateSelectedDrawing}
-                  title="Duplicate drawing"
-                  className="px-2 py-1 rounded bg-[#1A2234] text-slate-300 hover:text-white flex items-center gap-1 text-[11px]"
-                >
-                  <Copy size={12} /> Duplicate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => removeDrawing(selectedDrawing.id)}
-                  title="Delete drawing (Del)"
-                  className="px-2 py-1 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 flex items-center gap-1 text-[11px] font-semibold"
-                >
-                  <Trash2 size={12} /> Delete
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedId(null)}
-                  className="p-1 rounded text-slate-400 hover:text-white"
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between w-full gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-indigo-300 font-semibold">
-                  Drawing: <strong className="uppercase">{tool}</strong> — click &amp; drag on chart
-                </span>
-                <div className="flex items-center gap-1 ml-2">
-                  {DRAWING_COLORS.map((c) => (
-                    <button
-                      key={c.hex}
-                      type="button"
-                      title={c.name}
-                      onClick={() => setActiveColor(c.hex)}
-                      className={`w-4 h-4 rounded-full transition-transform ${
-                        activeColor === c.hex ? 'scale-125 ring-2 ring-white' : 'opacity-75 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: c.hex }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setTool('cursor')
-                  setDraft(null)
-                }}
-                className="px-2 py-0.5 rounded bg-[#1A2234] text-slate-300 hover:text-white text-[11px]"
-              >
-                Cancel (Esc)
-              </button>
-            </div>
-          )}
+          ))}
         </div>
       )}
 
-      <div className="flex-1 flex min-h-0 relative">
-        {/* Professional Admin Left Drawing Toolbar */}
+      {/* ------------------------------------------------ toolbar */}
+      <div className="flex min-h-[46px] items-center gap-0.5 border-b border-[#1D1930] px-2 py-1 lg:gap-1.5 lg:px-2.5">
+        <div role="group" aria-label="Candle time" className={`ze-seg ${editable ? '!hidden lg:!inline-flex' : ''}`}>
+          {QUICK_TF.map((t) => (
+            <button key={t} type="button" aria-pressed={timeframe === t} className={timeframe === t ? 'on' : ''} onClick={() => changeView(t, range)}>
+              {t}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className={`ze-tb ${viewOpen || !QUICK_TF.includes(timeframe) ? 'on' : ''}`}
+          aria-label="More candle times and history"
+          aria-expanded={viewOpen}
+          onClick={() => {
+            setViewOpen(!viewOpen)
+            setIndOpen(false)
+          }}
+        >
+          <span className={editable || !QUICK_TF.includes(timeframe) ? '' : 'hidden lg:inline'}>
+            {editable ? <span className="lg:hidden">{timeframe}</span> : null}
+            <span className={editable ? 'hidden lg:inline' : ''}>{QUICK_TF.includes(timeframe) ? range : timeframe}</span>
+          </span>
+          <ChevronDown size={15} />
+        </button>
         {editable && (
-          <div className="w-11 border-r border-[#1A2234] bg-[#0E1424] flex flex-col items-center py-2 gap-1 z-20 shrink-0 overflow-y-auto">
-            {toolBtn('cursor', <Crosshair size={15} />, 'Select / Move / Resize')}
-            {toolBtn('line', <Slash size={15} />, 'Trendline')}
-            {toolBtn('arrow', <ArrowUpRight size={15} />, 'Price Path Arrow')}
-            {toolBtn('hline', <Minus size={15} />, 'Horizontal Price Level')}
-            {toolBtn('zone', <Square size={15} />, 'Supply / Demand Zone Box')}
-            {toolBtn('fib', <GitCommitHorizontal size={15} />, 'Fibonacci Retracement')}
-            {toolBtn('text', <Type size={15} />, 'Text Callout Note')}
+          <button
+            type="button"
+            className={`ze-tb ${indOpen ? 'on' : ''}`}
+            aria-label="Indicators"
+            aria-expanded={indOpen}
+            onClick={() => {
+              setIndOpen(!indOpen)
+              setViewOpen(false)
+            }}
+          >
+            <TrendingUp size={17} /> <span className="hidden lg:inline">Indicators</span>
+          </button>
+        )}
+        <button type="button" title="Show or hide zones" aria-label="Zones" aria-pressed={showZones} className={`ze-tb ${showZones ? 'on' : ''}`} onClick={() => setShowZones(!showZones)}>
+          <Rows3 size={16} /> <span className="hidden lg:inline">Zones</span>
+        </button>
+        {bar && (
+          <span className={`hidden min-w-0 gap-2.5 overflow-hidden whitespace-nowrap text-xs text-[#8F89AE] ${editable ? '2xl:flex' : 'xl:flex'}`}>
+            {(['open', 'high', 'low', 'close'] as const).map((k) => (
+              <span key={k}>
+                {k[0].toUpperCase()} <span className="text-[#C6C1DD]">{fmtPrice(bar[k])}</span>
+              </span>
+            ))}
+          </span>
+        )}
+        <span className="ml-auto flex items-center">
+          <span
+            className={`mr-1.5 hidden items-center gap-1.5 whitespace-nowrap text-xs font-bold sm:flex ${live ? 'c-bull' : 'text-[#8F89AE]'}`}
+            title={live ? 'Prices are live from Alice Blue' : undefined}
+          >
+            <span className={`ze-dot ${live ? 'ze-pulse' : ''}`} />
+            {loading ? 'Loading' : error ? 'No data' : live ? 'Live' : 'Market closed'}
+          </span>
+          {editing && (
+            <>
+              <button type="button" className={`ze-tb lg:!hidden ${railOpen ? 'on' : ''}`} aria-label="Drawing tools" aria-expanded={railOpen} onClick={() => setRailOpen(!railOpen)}>
+                <Pencil size={17} />
+              </button>
+              <button type="button" className="ze-tb" aria-label="Undo" title="Undo (Ctrl+Z)" disabled={!editing.canUndo} onClick={editing.onUndo}>
+                <Undo2 size={17} />
+              </button>
+              <button type="button" className="ze-tb !hidden sm:!inline-flex" aria-label="Redo" title="Redo (Ctrl+Y)" disabled={!editing.canRedo} onClick={editing.onRedo}>
+                <Redo2 size={17} />
+              </button>
+            </>
+          )}
+          <button type="button" className="ze-tb !hidden lg:!inline-flex" aria-label="Zoom out" title="Zoom out" onClick={() => zoom(1.35)}>
+            <Minus size={17} />
+          </button>
+          <button type="button" className="ze-tb !hidden lg:!inline-flex" aria-label="Zoom in" title="Zoom in" onClick={() => zoom(0.74)}>
+            <Plus size={17} />
+          </button>
+          <button type="button" className="ze-tb" aria-label="Jump to the latest candle" title="Jump to the latest candle" onClick={showLatest}>
+            <ChevronsRight size={18} />
+          </button>
+          <button type="button" className="ze-tb" aria-label={fullscreen ? 'Close full screen' : 'Full screen'} title="Full screen" onClick={() => setFullscreen(!fullscreen)}>
+            {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        </span>
+      </div>
 
-            <div className="h-px w-5 bg-[#1A2234] my-1" />
-
+      <div className={`relative flex flex-col lg:flex-row ${fullscreen ? 'min-h-0 flex-1' : ''}`}>
+        {editable && (
+          <div
+            role="group"
+            aria-label="Drawing tools"
+            className={`ze-noscroll gap-0.5 overflow-auto border-[#1D1930] px-2 py-1 max-lg:border-b lg:flex lg:w-12 lg:flex-col lg:border-r lg:px-1 lg:py-1.5 ${railOpen ? 'flex' : 'hidden'}`}
+          >
+            {railBtn('cursor', <MousePointer2 size={18} />, 'Move and select')}
+            {railBtn('line', <Slash size={18} />, 'Trend line')}
+            {railBtn('arrow', <MoveUpRight size={18} />, 'Arrow')}
+            {railBtn('hline', <Minus size={18} />, 'Horizontal line')}
+            {railBtn('zone', <Square size={17} />, 'Box')}
+            {railBtn('fib', <Rows3 size={18} />, 'Fibonacci levels')}
+            {railBtn('text', <Type size={18} />, 'Text')}
             <button
               type="button"
-              title={magnetSnap ? 'OHLC Magnet Snap: ON' : 'OHLC Magnet Snap: OFF'}
-              onClick={() => setMagnetSnap((m) => !m)}
-              className={`p-1.5 rounded-md transition-all ${
-                magnetSnap
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                  : 'text-slate-400 hover:text-white hover:bg-[#1A2234]'
-              }`}
+              title="Snap drawings to candle highs and lows"
+              aria-label="Snap drawings to candle highs and lows"
+              aria-pressed={magnet}
+              onClick={() => setMagnet(!magnet)}
+              className={`grid h-11 w-11 flex-none place-items-center rounded-[9px] lg:h-[39px] lg:w-[39px] ${magnet ? 'bg-[#33240F] text-[#FFAE52]' : 'text-[#A9A4C4] hover:bg-[#1B172C] hover:text-white'}`}
             >
-              <Magnet size={15} />
+              <Magnet size={17} />
             </button>
-
             <button
               type="button"
-              title="Undo (Ctrl+Z)"
-              disabled={!undoStack.length}
-              onClick={handleUndo}
-              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1A2234] disabled:opacity-30"
-            >
-              <Undo2 size={15} />
-            </button>
-
-            <button
-              type="button"
-              title="Redo (Ctrl+Y)"
-              disabled={!redoStack.length}
-              onClick={handleRedo}
-              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#1A2234] disabled:opacity-30"
-            >
-              <Redo2 size={15} />
-            </button>
-
-            <button
-              type="button"
-              title="Clear all drawings"
+              title="Remove all drawings"
+              aria-label="Remove all drawings"
               disabled={!drawings.length}
-              onClick={() => setConfirmClear(true)}
-              className="p-1.5 rounded-md text-slate-400 hover:text-rose-400 hover:bg-[#1A2234] disabled:opacity-30"
+              onClick={() => {
+                editing?.onBegin()
+                editing?.onDrawings([])
+                setSelectedId(null)
+              }}
+              className="grid h-11 w-11 flex-none place-items-center rounded-[9px] text-[#A9A4C4] hover:bg-[#1B172C] hover:text-[#FF7D93] disabled:opacity-30 lg:mt-auto lg:h-[39px] lg:w-[39px]"
             >
-              <Trash2 size={15} />
+              <Trash2 size={17} />
             </button>
           </div>
         )}
 
-        <div
-          className="flex-1 relative min-w-0"
-          onWheel={scheduleOverlay}
-          onPointerUp={scheduleOverlay}
-        >
-          <div ref={containerRef} className="absolute inset-0" />
-
-          {/* Vector Overlay: Published Zones, Invalidation, Custom Drawings */}
-          <svg
-            ref={svgRef}
-            className="absolute inset-0 w-full h-full z-10"
-            style={{
-              pointerEvents: editable && tool !== 'cursor' ? 'auto' : 'none',
-              cursor: editable && tool !== 'cursor' ? 'crosshair' : 'default',
-              touchAction: editable && tool !== 'cursor' ? 'none' : 'auto',
-            }}
-            onPointerDown={onSvgPointerDown}
-            onPointerMove={onSvgPointerMove}
-            onPointerUp={onSvgPointerUp}
-          >
-            {zones.map(({ z, color, label }, idx) => {
-              if (!validZone(z)) return null
-              const yA = yFromPrice(z!.from)
-              const yB = yFromPrice(z!.to)
-              if (yA === null || yB === null) return null
-              const y = Math.min(yA, yB)
-              const h = Math.max(2, Math.abs(yB - yA))
-              return (
-                <g key={`${label}_${idx}`}>
-                  <rect
-                    x={0}
-                    y={y}
-                    width={plotWidth}
-                    height={h}
-                    fill={color}
-                    fillOpacity={0.13}
-                    stroke={color}
-                    strokeOpacity={0.55}
-                    strokeWidth={1}
-                  />
-                  <text x={8} y={y + 13} fill={color} fontSize={10} fontWeight={700} opacity={0.95}>
-                    {label} ({fmtPrice(z!.from)} – {fmtPrice(z!.to)})
-                  </text>
-                </g>
-              )
-            })}
-
-            {invalidation !== null &&
-              (() => {
-                const y = yFromPrice(invalidation)
-                if (y === null) return null
-                return (
-                  <g>
-                    <line
-                      x1={0}
-                      x2={plotWidth}
-                      y1={y}
-                      y2={y}
-                      stroke="#F59E0B"
-                      strokeWidth={1.6}
-                      strokeDasharray="7 5"
-                    />
-                    <text
-                      x={plotWidth - 8}
-                      y={y - 5}
-                      textAnchor="end"
-                      fill="#FBBF24"
-                      fontSize={10}
-                      fontWeight={700}
-                    >
-                      Invalidation {fmtPrice(invalidation, 0)}
-                    </text>
-                  </g>
-                )
-              })()}
-
-            {drawings.map((d) => renderDrawing(d))}
-            {(() => {
-              const dd = draftAsDrawing()
-              return dd ? renderDrawing(dd, true) : null
-            })()}
-          </svg>
-
-          {/* Inline Text Callout Popover (replaces blocked window.prompt) */}
-          {pendingTextAnchor && (
-            <div
-              className="absolute z-30 p-2 rounded-xl bg-[#0E1424] border border-indigo-500/50 shadow-2xl flex items-center gap-1.5"
-              style={{
-                left: Math.max(8, Math.min(pendingTextAnchor.x, (plotWidth || 320) - 230)),
-                top: Math.max(8, pendingTextAnchor.y - 20),
-              }}
-            >
-              <input
-                autoFocus
-                type="text"
-                placeholder="Type chart note..."
-                value={pendingTextAnchor.value}
-                onChange={(e) =>
-                  setPendingTextAnchor({ ...pendingTextAnchor, value: e.target.value })
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    commitPendingText()
-                  } else if (e.key === 'Escape') {
-                    setPendingTextAnchor(null)
-                  }
-                }}
-                className="px-2.5 py-1 rounded bg-[#141B2E] border border-[#293552] text-xs text-white outline-none focus:border-indigo-500 w-44"
+        <div ref={wrapRef} className={`relative min-w-0 ${fullscreen ? 'min-h-0 flex-1' : `flex-none lg:flex-1 ${plotClass}`}`}>
+          <div ref={stageRef} className={`absolute inset-0 ${wipe ? `ze-wipe${wipe % 2}` : ''}`} style={{ cursor: cursor || undefined }}>
+            <div ref={containerRef} className="absolute inset-0" />
+            <svg width={plotW} height={plotH} className="pointer-events-none absolute left-0 top-0 z-[3] overflow-hidden" aria-hidden="true">
+              {pivotShapes}
+              {showZones &&
+                levels.map((z) => {
+                  const top = yOf(hi(z))
+                  const bottom = yOf(lo(z))
+                  if (top === null || bottom === null || !(lo(z) > 0)) return null
+                  const { color } = LEVEL[z.type]
+                  const h = Math.max(2, bottom - top)
+                  const on = highlighted === z.id
+                  return (
+                    <g key={z.id}>
+                      <g key={on && !editable ? 'hot' : 'calm'} className={on && !editable ? 'ze-hot' : ''}>
+                        <rect x={-2} y={top} width={plotW + 4} height={h} fill={color} fillOpacity={on ? 0.24 : 0.14} stroke={color} strokeOpacity={0.6} />
+                      </g>
+                      <text x={9} y={h >= 19 ? top + 14 : top - 5} fill={color} fontSize={11.5} fontWeight={700} stroke="#08070F" strokeWidth={4} paintOrder="stroke">
+                        {levelName(levels, z)}
+                        {plotW > 520 ? `  ${rangeText(z)}` : ''}
+                      </text>
+                      {editable && tool === 'cursor' && (
+                        <>
+                          <rect x={plotW - 48} y={top - 3} width={34} height={6} rx={3} fill={color} stroke="#100E1B" strokeWidth={2} />
+                          <rect x={plotW - 48} y={bottom - 3} width={34} height={6} rx={3} fill={color} stroke="#100E1B" strokeWidth={2} />
+                        </>
+                      )}
+                    </g>
+                  )
+                })}
+              {showZones &&
+                invalidation !== null &&
+                invalidation > 0 &&
+                (() => {
+                  const y = yOf(invalidation)
+                  return y === null ? null : (
+                    <g>
+                      <line x1={0} x2={plotW} y1={y} y2={y} stroke="#FFAE52" strokeWidth={1.6} strokeDasharray="6 4" />
+                      <text x={9} y={y + 15} fill="#FFAE52" fontSize={11.5} fontWeight={700} stroke="#08070F" strokeWidth={4} paintOrder="stroke">
+                        Invalidation{plotW > 520 ? `  ${px(invalidation)}` : ''}
+                      </text>
+                      {editable && tool === 'cursor' && <rect x={plotW - 48} y={y - 3} width={34} height={6} rx={3} fill="#FFAE52" stroke="#100E1B" strokeWidth={2} />}
+                    </g>
+                  )
+                })()}
+              {drawings.map((d) => {
+                const q = drawPx(d)
+                return q && <DrawingShape key={d.id} d={d} {...q} width={plotW} selected={editable && d.id === selectedId} />
+              })}
+            </svg>
+            {live && lastX !== null && lastY !== null && lastX < plotW && lastY > 0 && lastY < plotH && (
+              <span
+                className="ze-pulse pointer-events-none !absolute z-[4] -m-[3.5px] h-[7px] w-[7px] rounded-full bg-[#C9BDFF] text-[#A996FF]"
+                style={{ left: lastX, top: lastY }}
               />
-              <button
-                type="button"
-                onClick={commitPendingText}
-                className="p-1.5 rounded bg-indigo-600 text-white hover:bg-indigo-500"
-              >
-                <Check size={13} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPendingTextAnchor(null)}
-                className="p-1.5 rounded bg-[#1A2234] text-slate-300 hover:text-white"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-
-          {/* Price-axis TradingView-style live candle countdown tag */}
-          {candleCountdown &&
-            priceY !== null &&
-            priceY > 12 &&
-            priceY < (containerRef.current?.clientHeight ?? height) - 25 && (
-              <div
-                className="absolute z-20 pointer-events-none select-none font-mono text-[10px] font-bold tracking-tight text-slate-200 bg-[#141B2D]/95 border border-[#2B3B5E] rounded px-1.5 py-0.5 shadow-md text-center"
-                style={{
-                  right: 4,
-                  top: Math.round(priceY + 12),
-                  minWidth: 46,
-                  lineHeight: '13px',
-                }}
-              >
-                {candleCountdown}
-              </div>
             )}
+            {live && clock && lastY !== null && lastY > 0 && lastY < plotH - 30 && (
+              <span
+                title="Time left in this candle"
+                className="pointer-events-none absolute right-0 z-[4] rounded-[4px] bg-[#1D1836] px-1.5 text-center text-[11px] font-bold leading-[17px] text-[#DAD6EA]"
+                style={{ top: lastY + 11 }}
+              >
+                {clock}
+              </span>
+            )}
+          </div>
+          {sweepKey > 0 && <div key={sweepKey} className="ze-published pointer-events-none absolute inset-0 overflow-hidden" />}
 
-          {loading && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0D16]/70 pointer-events-none">
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#141B2E] border border-[#1A2234] text-xs text-slate-300">
-                <Loader2 size={14} className="animate-spin text-indigo-400" />
-                Loading {symbol} {range} · {timeframe}…
-              </div>
+          {manualScale && !error && (
+            <button
+              type="button"
+              title="Fit the price scale again"
+              className="absolute bottom-9 right-1.5 z-[5] min-h-[38px] rounded-[7px] bg-[#2C2550] px-3 text-xs font-bold text-white lg:min-h-[28px]"
+              onClick={() => chartRef.current?.priceScale('right').applyOptions({ autoScale: true })}
+            >
+              Auto
+            </button>
+          )}
+
+          {tool !== 'cursor' && (
+            <div className="pointer-events-none absolute bottom-9 left-1/2 z-[6] w-max max-w-[90%] -translate-x-1/2 rounded-[10px] bg-[#EEECF8] px-3.5 py-2 text-center text-[13px] font-semibold text-[#14102A]">
+              {waiting ? 'Now tap the second point' : HINT[tool]}
             </div>
           )}
 
-          {error && !loading && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0A0D16]/90">
-              <div className="max-w-md text-center space-y-3 p-5">
-                <AlertTriangle className="mx-auto text-amber-400" size={30} />
-                <p className="text-sm font-semibold text-white">Live market data is not available yet</p>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {/not connected|session/i.test(error)
-                    ? 'The Alice Blue feed is offline. This is fixed by the admin — no action needed from you.'
-                    : error}
-                </p>
-                {editable ? (
-                  <div className="flex flex-col items-center gap-2">
-                    <a
-                      href="/broker"
-                      className="px-4 py-2 rounded-md bg-indigo-600 text-white text-xs font-bold hover:brightness-110"
-                    >
-                      Open Broker → Connect Alice Blue
-                    </a>
-                    <p className="text-[10px] text-slate-500">
-                      Steps: register the VPS IP in Alice Blue → &ldquo;Login to Alice Blue&rdquo; → Connect.
-                    </p>
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-slate-500">
-                    Charts will appear automatically once the admin connects the live feed.
-                  </p>
-                )}
+          {selected && tool === 'cursor' && (
+            <div className="ze-pop absolute left-1/2 top-2.5 z-[7] flex max-w-[calc(100%-12px)] -translate-x-1/2 items-center gap-0.5 p-1">
+              <input
+                className="ze-in !min-h-[38px] min-w-[84px] lg:!w-40"
+                aria-label="Label for this drawing"
+                placeholder="Add a label"
+                maxLength={60}
+                value={(selected.type === 'text' ? selected.text : selected.label) || ''}
+                onChange={(e) => changeSelected(selected.type === 'text' ? { text: e.target.value } : { label: e.target.value })}
+              />
+              {COLORS.map((c) => (
+                <button key={c.hex} type="button" aria-label={c.name} title={c.name} className="grid h-10 w-[30px] flex-none place-items-center" onClick={() => changeSelected({ color: c.hex })}>
+                  <span
+                    className="h-4 w-4 rounded-full"
+                    style={{ background: c.hex, outline: (selected.color || DEFAULT_COLOR) === c.hex ? '2px solid #fff' : 'none', outlineOffset: 2 }}
+                  />
+                </button>
+              ))}
+              {selected.type !== 'text' && selected.type !== 'fib' && (
                 <button
                   type="button"
-                  onClick={() => setReloadKey((k) => k + 1)}
-                  className="px-3 py-1.5 rounded-md bg-[#141B2E] border border-[#1A2234] text-slate-300 text-xs font-semibold hover:text-white"
+                  className="ze-tb !hidden sm:!inline-flex"
+                  onClick={() => changeSelected({ lineStyle: selected.lineStyle === 'dashed' ? 'solid' : 'dashed' })}
                 >
-                  Try again
+                  {selected.lineStyle === 'dashed' ? 'Dashed' : 'Solid'}
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                className="ze-tb !hidden sm:!inline-flex"
+                aria-label="Duplicate this drawing"
+                title="Duplicate"
+                onClick={() => {
+                  const id = `d_${Date.now()}`
+                  const up = Math.max(5, selected.price1 * 0.0012)
+                  editing?.onBegin()
+                  editing?.onDrawings([...drawings, { ...selected, id, price1: selected.price1 + up, price2: selected.price2 + up }])
+                  setSelectedId(id)
+                }}
+              >
+                <Copy size={15} />
+              </button>
+              <button type="button" className="ze-tb" aria-label="Delete this drawing" title="Delete" onClick={removeSelected}>
+                <Trash2 size={16} />
+              </button>
+              <button type="button" className="ze-tb" aria-label="Done" title="Done" onClick={() => setSelectedId(null)}>
+                <Check size={17} />
+              </button>
             </div>
           )}
 
-          {!loading && !error && meta?.clamped && (
-            <div className="absolute bottom-2 left-2 z-20 px-2 py-0.5 rounded bg-black/60 border border-slate-700/50 text-[9px] text-slate-400 pointer-events-none">
-              Intraday history is limited for {timeframe}; showing the maximum available. Use D / W / M for longer ranges.
+          {viewOpen && (
+            <div className="ze-pop ze-popin absolute left-2 top-2 z-[8] w-[280px] max-w-[calc(100%-16px)] p-3.5">
+              <strong className="text-[13px]">Candle time</strong>
+              <div className="mt-1.5 grid grid-cols-5 gap-1">
+                {TIMEFRAMES.map((t) => (
+                  <button key={t} type="button" className={`ze-tb bg-[#1B172C] ${timeframe === t ? 'on' : ''}`} onClick={() => changeView(t, range)}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <strong className="mt-3.5 block text-[13px]">History to load</strong>
+              <div className="mt-1.5 grid grid-cols-4 gap-1">
+                {RANGES.map((r) => (
+                  <button key={r} type="button" className={`ze-tb bg-[#1B172C] ${range === r ? 'on' : ''}`} onClick={() => changeView(timeframe, r)}>
+                    {r}
+                  </button>
+                ))}
+              </div>
+              {meta?.clamped && <p className="mt-2.5 text-xs text-[#A9A4C4]">{timeframe} candles do not go back this far, so you see all there are.</p>}
+              <button
+                type="button"
+                className="ze-tb mt-2 !px-0"
+                onClick={() => {
+                  setViewOpen(false)
+                  setReloadKey((k) => k + 1)
+                }}
+              >
+                <RefreshCw size={15} /> Load again
+              </button>
             </div>
           )}
-          {!loading && !error && meta && !fromAlice && editable && (
-            <div className="absolute top-2 left-2 z-20 px-2 py-1 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] text-amber-300 pointer-events-none">
-              Alice Blue session inactive — go to Broker → generate today&apos;s session. Showing backup data.
+
+          {indOpen && (
+            <div className="ze-pop ze-popin absolute left-2 top-2 z-[8] w-[290px] max-w-[calc(100%-16px)] px-3.5 py-2.5">
+              <div className="flex items-center justify-between">
+                <strong>Indicators</strong>
+                <button type="button" className="ze-tb" aria-label="Close" onClick={() => setIndOpen(false)}>
+                  <X size={17} />
+                </button>
+              </div>
+              <p className="mb-1 text-xs text-[#A9A4C4]">Only admins see these. They are never published.</p>
+              {(
+                [
+                  ['vwap', weighted ? 'VWAP' : 'Average price', '#F0A6FF', weighted ? 'Average traded price since the open' : 'Since the open. True VWAP needs volume, which an index does not have.'],
+                  ['cpr', 'CPR', '#F2D16B', "Central pivot range from yesterday's candle"],
+                  ['piv', 'Daily pivot points', '#FF9DB0', 'P, R1 to R3 and S1 to S3'],
+                  ['ema', 'EMA 9 and 21', '#6DB3FF', 'Short-term trend'],
+                ] as const
+              ).map(([k, t, color, about]) => (
+                <label key={k} className="flex cursor-pointer items-start gap-2.5 py-2">
+                  <input type="checkbox" className="mt-0.5 h-[18px] w-[18px] flex-none accent-[#7C5CFF]" checked={indicators[k]} onChange={() => toggleIndicator(k)} />
+                  <span>
+                    <strong className="text-sm" style={{ color }}>
+                      {t}
+                    </strong>
+                    <span className="block text-xs text-[#A9A4C4]">{about}</span>
+                  </span>
+                </label>
+              ))}
+              {!INTRADAY.includes(timeframe) && <p className="pb-1 text-xs c-inv">CPR, pivots and average price show on 1m to 4H candles.</p>}
+            </div>
+          )}
+
+          {loading && !rows.length && (
+            <div className="pointer-events-none absolute inset-0 z-[5] grid place-items-center bg-[#100E1B]">
+              <span className="flex items-center gap-2 text-sm text-[#A9A4C4]">
+                <Loader2 size={16} className="animate-spin" /> Loading {symbol}
+              </span>
+            </div>
+          )}
+          {error && !loading && (
+            <div className="absolute inset-0 z-[5] grid place-items-center bg-[#100E1B]">
+              <div className="max-w-sm p-5 text-center">
+                <AlertTriangle className="mx-auto text-[#FFAE52]" size={28} />
+                <p className="mt-3 font-bold">Live prices are not available right now</p>
+                <p className="mt-1 text-sm text-[#A9A4C4]">
+                  {!/not connected|session/i.test(error)
+                    ? error
+                    : editable
+                      ? "The Alice Blue feed needs today's login."
+                      : 'The price feed is offline. Charts come back by themselves once it is connected.'}
+                </p>
+                <div className="mt-4 flex justify-center gap-2">
+                  {editable && (
+                    <a href="/broker" className="ze-btn ze-pri">
+                      Connect Alice Blue
+                    </a>
+                  )}
+                  <button type="button" className="ze-btn ze-sec" onClick={() => setReloadKey((k) => k + 1)}>
+                    Try again
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
       </div>
-    </div>
+    </section>
   )
 }
