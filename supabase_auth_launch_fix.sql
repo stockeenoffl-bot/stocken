@@ -17,6 +17,7 @@ DROP POLICY IF EXISTS "Admins can view all profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Users can insert their own profile" ON public.profiles;
 DROP POLICY IF EXISTS "Users can update their own profile" ON public.profiles;
 DROP POLICY IF EXISTS "Admins can update all profiles" ON public.profiles;
+DROP POLICY IF EXISTS "Admins can insert profiles" ON public.profiles;
 
 -- 2) Ensure phone column exists and convert role & status to clean TEXT with CHECK constraints
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS phone TEXT;
@@ -31,6 +32,20 @@ ALTER TABLE public.profiles
   ALTER COLUMN status DROP DEFAULT,
   ALTER COLUMN status TYPE TEXT USING status::text,
   ALTER COLUMN status SET DEFAULT 'pending';
+
+-- Normalize any legacy/unexpected role or status values before adding CHECK constraints
+UPDATE public.profiles
+SET
+  role = CASE
+    WHEN LOWER(TRIM(COALESCE(email, ''))) = 'stockenofficial@gmail.com' THEN 'super_admin'
+    WHEN LOWER(TRIM(COALESCE(role, ''))) IN ('super_admin', 'admin', 'editor', 'analyst', 'user') THEN LOWER(TRIM(role))
+    ELSE 'user'
+  END,
+  status = CASE
+    WHEN LOWER(TRIM(COALESCE(email, ''))) = 'stockenofficial@gmail.com' THEN 'active'
+    WHEN LOWER(TRIM(COALESCE(status, ''))) IN ('active', 'pending', 'inactive', 'suspended', 'banned') THEN LOWER(TRIM(status))
+    ELSE 'active'
+  END;
 
 ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_role_check;
 ALTER TABLE public.profiles
