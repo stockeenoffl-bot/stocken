@@ -1,19 +1,7 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import {
-  ArrowLeft,
-  ShieldCheck,
-  Lock,
-  Database,
-  Eye,
-  Cookie,
-  CreditCard,
-  UserX,
-  FileCheck,
-  HelpCircle,
-  Building2,
-} from 'lucide-react'
+import { ShieldCheck, Lock, Database, Eye, Cookie, CreditCard, UserX, FileCheck, HelpCircle, Building2 } from 'lucide-react'
+import { PublicFooter, PublicHeader } from '@/components/layout/PublicChrome'
 
 export default function Privacy() {
   const [activeSection, setActiveSection] = useState('entity')
@@ -41,50 +29,7 @@ export default function Privacy() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/90 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Link
-              to="/"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium text-[var(--text-secondary)] hover:text-white hover:bg-[var(--bg-tertiary)] transition-colors"
-            >
-              <ArrowLeft size={14} /> Back to Home
-            </Link>
-            <span className="text-[var(--border-subtle)]">|</span>
-            <div className="flex items-center gap-2">
-              <img src="/images/ZonalEdge.jpeg" alt="Zonal Edge" className="w-5 h-5 rounded object-cover" />
-              <span className="text-sm font-semibold text-[var(--text-primary)]">
-                Privacy Policy
-              </span>
-            </div>
-          </div>
-
-          <div className="hidden md:flex items-center gap-3 text-xs">
-            <Link to="/terms" className="text-[var(--text-secondary)] hover:text-white transition-colors">
-              Terms
-            </Link>
-            <Link to="/refund-policy" className="text-[var(--text-secondary)] hover:text-white transition-colors">
-              Refund Policy
-            </Link>
-            <Link to="/cancellation-policy" className="text-[var(--text-secondary)] hover:text-white transition-colors">
-              Cancellation Policy
-            </Link>
-            <Link to="/about" className="text-[var(--text-secondary)] hover:text-white transition-colors">
-              About Us
-            </Link>
-            <Link to="/contact" className="text-[var(--text-secondary)] hover:text-white transition-colors">
-              Contact
-            </Link>
-            <Link
-              to="/login"
-              className="px-3 py-1.5 rounded-md bg-[var(--accent-indigo)] text-white font-medium hover:brightness-110 transition-all"
-            >
-              Sign In
-            </Link>
-          </div>
-        </div>
-      </header>
+      <PublicHeader />
 
       {/* Hero Header */}
       <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-10 px-4 sm:px-6">
@@ -330,24 +275,7 @@ export default function Privacy() {
         </div>
       </div>
 
-      {/* Footer */}
-      <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-8 px-4 text-center text-xs text-[var(--text-muted)]">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-left">
-            <p className="font-semibold text-[var(--text-primary)]">Zonal Edge</p>
-            {/* <p className="text-[10px] text-[var(--text-muted)]">4, Muslim Kallaray Street, Nethaji Nagar II, Uppalam, Puducherry – 605001, India</p> */}
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-4 text-xs">
-            <Link to="/terms" className="hover:text-white transition-colors">Terms & Conditions</Link>
-            <Link to="/privacy" className="hover:text-white transition-colors text-white font-semibold">Privacy Policy</Link>
-            <Link to="/refund-policy" className="hover:text-white transition-colors">Refund Policy</Link>
-            <Link to="/cancellation-policy" className="hover:text-white transition-colors">Cancellation Policy</Link>
-            <Link to="/sebi-disclaimer" className="hover:text-white transition-colors">SEBI Disclaimer</Link>
-            <Link to="/about" className="hover:text-white transition-colors">About Us</Link>
-            <Link to="/contact" className="hover:text-white transition-colors">Contact</Link>
-          </div>
-        </div>
-      </footer>
+      <PublicFooter />
     </div>
   )
 }

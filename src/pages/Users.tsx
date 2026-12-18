@@ -29,6 +29,7 @@ import {
 } from '@/services/userService'
 import { subscriptionService, errMsg } from '@/services/subscriptionService'
 import { exportUsersToCSV, exportUsersToPDF } from '@/services/exportHelper'
+import StackTable from '@/components/StackTable'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/AuthContext'
 
@@ -380,7 +381,7 @@ export default function Users() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
-              User &amp; Subscriber Database
+              Members
             </h1>
             {isEditor && !hasAdminAccess && (
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/30">
@@ -389,7 +390,7 @@ export default function Users() {
             )}
           </div>
           <p className="text-xs text-[var(--text-muted)] mt-1">
-            View every member&apos;s Name, Mobile, Email, Password, Created Date &amp; Time, Plan, and Expiry Date.
+            Every member with contact details, plan and end date.
           </p>
         </div>
 
@@ -456,7 +457,7 @@ export default function Users() {
             <Clock size={16} className="text-amber-400 shrink-0" />
             <span>
               <strong className="text-amber-300 font-bold">{counts.pending}</strong>{' '}
-              {counts.pending === 1 ? 'account is' : 'accounts are'} waiting for administrator approval.
+              {counts.pending === 1 ? 'account is' : 'accounts are'} waiting for your approval.
             </span>
           </div>
           <button
@@ -467,7 +468,7 @@ export default function Users() {
             }}
             className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 transition-colors shrink-0"
           >
-            Review Pending
+            Review them
           </button>
         </div>
       )}
@@ -484,7 +485,7 @@ export default function Users() {
           className="text-left p-4 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-active)] transition-colors"
         >
           <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)] block">
-            Total Users
+            Everyone
           </span>
           <h4 className="text-2xl font-mono font-bold text-[var(--text-primary)] mt-1">
             {counts.total}
@@ -757,7 +758,7 @@ export default function Users() {
         {/* Complete Full-Detail Directory Table */}
         {activeSubTab !== 'pending' && (
           <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-            <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[1080px]">
+            <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)] md:min-w-[1080px]">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)]">
                   <th className="p-3">#</th>
@@ -796,7 +797,7 @@ export default function Users() {
                         key={user.id}
                         className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/50 transition-colors"
                       >
-                        <td className="p-3 font-mono text-[11px] text-[var(--text-muted)]">{rowNum}</td>
+                        <td className="ze-num p-3 font-mono text-[11px] text-[var(--text-muted)]">{rowNum}</td>
 
                         {/* Name & Role */}
                         <td className="p-3">
@@ -1020,7 +1021,7 @@ export default function Users() {
                   </tr>
                 )}
               </tbody>
-            </table>
+            </StackTable>
           </div>
         )}
 

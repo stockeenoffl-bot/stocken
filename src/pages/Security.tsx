@@ -17,6 +17,7 @@ import { aliceBlueService, type GatewayStatus } from '@/services/aliceBlueServic
 import { userService } from '@/services/userService'
 import { exportUsersToCSV, exportUsersToPDF } from '@/lib/exportUsers'
 import { supabase } from '@/lib/supabase'
+import StackTable from '@/components/StackTable'
 import { toast } from 'sonner'
 
 const containerVariants = {
@@ -294,7 +295,7 @@ export default function Security() {
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                <table className="w-full text-left text-xs bg-[var(--bg-tertiary)]">
+                <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)]">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                       <th className="p-3">Permission Node</th>
@@ -386,7 +387,7 @@ export default function Security() {
                       </td>
                     </tr>
                   </tbody>
-                </table>
+                </StackTable>
               </div>
             </div>
           )}
@@ -399,7 +400,7 @@ export default function Security() {
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                <table className="w-full text-left text-xs bg-[var(--bg-tertiary)]">
+                <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)]">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                       <th className="p-3">Administrator</th>
@@ -422,7 +423,7 @@ export default function Security() {
                       <td className="p-3 font-mono">Yesterday, 11:45 AM</td>
                     </tr>
                   </tbody>
-                </table>
+                </StackTable>
               </div>
             </div>
           )}

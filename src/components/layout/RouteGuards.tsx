@@ -3,15 +3,15 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { MANUAL_PAYMENT, subscriptionService } from '@/services/subscriptionService'
 import { PLAN_CHANGED_EVENT } from '@/services/couponService'
+import AuthShell from '@/components/layout/AuthShell'
 import PaymentPanel from '@/components/billing/PaymentPanel'
-import { CreditCard, Loader2, LogOut, MessageCircle, RefreshCw, ShieldAlert } from 'lucide-react'
+import { Loader2, LogOut, MessageCircle, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 
 function FullScreenLoader() {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg-primary)] text-[var(--text-primary)] gap-3">
-      <Loader2 className="animate-spin text-[var(--accent-indigo)]" size={26} />
-      <span className="text-xs text-[var(--text-muted)] tracking-wide">Verifying session...</span>
+    <div className="grid min-h-[100dvh] place-items-center" role="status" aria-label="Loading">
+      <Loader2 className="animate-spin text-[#A996FF]" size={28} />
     </div>
   )
 }
@@ -32,88 +32,48 @@ function AccountStatusGate() {
     try {
       const updated = await refreshProfile()
       if (updated?.status === 'active') {
-        toast.success('Your account has been approved! Loading dashboard...')
+        toast.success('Your account is open. Welcome!')
       } else if (updated?.status === 'pending') {
-        toast.info('Your account is still awaiting admin approval.')
+        toast.info('Not open yet. We open it once the payment is confirmed.')
       } else {
-        toast.error('Your account access is currently restricted.')
+        toast.error('This account is closed for now.')
       }
     } finally {
       setChecking(false)
     }
   }
 
+  const email = profile?.email || user?.email
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] p-4">
-      <div className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-7 shadow-2xl text-center">
-        <div
-          className={`w-14 h-14 rounded-2xl mx-auto mb-4 flex items-center justify-center border ${
-            isPending
-              ? 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300'
-              : 'bg-rose-500/10 border-rose-500/25 text-rose-400'
-          }`}
-        >
-          {isPending ? <CreditCard size={28} /> : <ShieldAlert size={28} />}
-        </div>
-
-        <h1 className="text-xl font-bold text-[var(--text-primary)]">
-          {isPending ? 'Activate your plan' : 'Account Access Restricted'}
-        </h1>
-
-        <p className="text-xs text-[var(--text-secondary)] mt-2.5 leading-relaxed">
-          {isPending ? (
-            <>
-              Signed in as <span className="font-mono text-[var(--text-primary)]">{profile?.email || user?.email}</span>.
-              Pay by UPI and send us the details, or use a coupon code. Your account opens once we confirm the payment.
-            </>
-          ) : (
-            <>
-              Access for <span className="font-mono text-[var(--text-primary)]">{profile?.email || user?.email}</span> is currently{' '}
-              <span className="font-semibold text-rose-400 uppercase">{profile?.status || 'restricted'}</span>. Please reach out to our team if you believe this is an error.
-            </>
-          )}
-        </p>
-
-        {isPending && (
-          <div className="mt-6">
-            <PaymentPanel onActivated={() => void refreshProfile()} />
-          </div>
-        )}
-
-        <div className="mt-6 space-y-2.5">
-          {isPending && (
-            <button
-              type="button"
-              onClick={handleCheckStatus}
-              disabled={checking}
-              className="w-full py-2.5 px-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
-            >
-              <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
-              {checking ? 'Checking Approval Status...' : 'Check Approval Status'}
-            </button>
-          )}
-
-          <a
-            href={MANUAL_PAYMENT.whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full py-2.5 px-4 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 hover:bg-emerald-500/20 text-xs font-semibold transition-all flex items-center justify-center gap-2"
-          >
-            <MessageCircle size={14} />
-            Contact Support on WhatsApp
+    <AuthShell
+      title={isPending ? 'Activate your plan' : 'Your account is closed for now'}
+      about={
+        isPending
+          ? 'Pay by UPI and send us the details, or use a coupon code. Your account opens once we confirm the payment.'
+          : 'If you think this is a mistake, message us on WhatsApp.'
+      }
+      footer={
+        <>
+          <a href={MANUAL_PAYMENT.whatsappUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center gap-1.5 hover:text-white">
+            <MessageCircle size={15} /> WhatsApp
           </a>
-
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            className="w-full py-2.5 px-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white text-xs font-medium transition-colors flex items-center justify-center gap-2"
-          >
-            <LogOut size={14} />
-            Sign Out
+          <button type="button" onClick={() => void signOut()} className="inline-flex min-h-[44px] items-center gap-1.5 hover:text-white">
+            <LogOut size={15} /> Sign out
           </button>
-        </div>
-      </div>
-    </div>
+          <span className="w-full text-center text-xs text-[#8F89AE]">Signed in as {email}</span>
+        </>
+      }
+    >
+      {isPending && (
+        <>
+          <PaymentPanel onActivated={() => void refreshProfile()} />
+          <button type="button" onClick={handleCheckStatus} disabled={checking} className="ze-btn ze-sec mt-4 w-full">
+            <RefreshCw size={15} className={checking ? 'animate-spin' : ''} />
+            {checking ? 'Checking' : 'Check if my account is open'}
+          </button>
+        </>
+      )}
+    </AuthShell>
   )
 }
 

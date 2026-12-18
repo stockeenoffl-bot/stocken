@@ -1,15 +1,14 @@
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { motion } from 'framer-motion'
-import { ArrowLeft, Eye, EyeOff, Loader2, MailCheck, MessageCircle } from 'lucide-react'
+import PasswordInput from '@/components/PasswordInput'
+import AuthShell from '@/components/layout/AuthShell'
+import { Loader2, MailCheck, MessageCircle } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { COMPLIANCE_PLANS, MANUAL_PAYMENT } from '@/services/subscriptionService'
 import { selectedPlan } from '@/services/paymentService'
 import { normaliseCode, selectedCoupon } from '@/services/couponService'
 
-const inputCls =
-  'w-full px-3.5 py-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] text-[var(--text-primary)] text-sm focus:outline-none focus:border-[var(--accent-indigo)]'
-const labelCls = 'block text-xs font-medium text-[var(--text-secondary)] mb-1.5'
+const labelCls = 'mb-1.5 block text-[13px] font-semibold text-[#C6C1DD]'
 
 /** 10-digit Indian mobile, or a full international number starting with +. */
 function normalisePhone(input: string): string | null {
@@ -31,7 +30,6 @@ export default function Register() {
 
   const [form, setForm] = useState({ name: '', phone: '', email: '', password: '' })
   const [agreed, setAgreed] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [exists, setExists] = useState(false)
@@ -81,170 +79,135 @@ export default function Register() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] p-4 py-10">
-      <motion.div
-        initial={{ opacity: 0, y: 14 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.25 }}
-        className="w-full max-w-md p-6 sm:p-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] shadow-2xl"
-      >
-        <div className="text-center mb-6">
-          <Link to="/" className="inline-flex items-center gap-2.5 mb-4">
-            <img
-              src="/images/ZonalEdge.jpeg"
-              alt=""
-              className="w-9 h-9 rounded-lg object-cover ring-1 ring-white/10"
-            />
-            <span className="text-lg font-bold tracking-tight text-white">Zonal Edge</span>
-          </Link>
-          <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">Create your account</h1>
-          <p className="text-xs text-[var(--text-muted)] mt-1.5">
+    <AuthShell
+      title={confirmEmail ? 'Check your email' : 'Create your account'}
+      about={
+        confirmEmail ? undefined : (
+          <>
             {plan
-              ? `${plan.name} · ₹${plan.price.toLocaleString('en-IN')} / ${plan.billing_interval}`
+              ? `${plan.name}, ₹${plan.price.toLocaleString('en-IN')} for ${plan.billing_interval}`
               : coupon
-                ? 'Create your account to use your code'
-                : 'Next, choose a plan and pay by UPI'}
-          </p>
-          {coupon && (
-            <p className="inline-block mt-3 px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-300">
-              Code <strong className="font-mono">{coupon}</strong> will be applied in the next step
+                ? 'Create your account to use your code.'
+                : 'Next, choose a plan and pay by UPI.'}
+            {coupon && (
+              <span className="ze-tag t-bull mt-2 !flex w-fit">
+                Code {coupon} is added in the next step
+              </span>
+            )}
+          </>
+        )
+      }
+      footer={
+        <>
+          <Link to="/" className="inline-flex min-h-[44px] items-center hover:text-white">
+            Back to home
+          </Link>
+          <a href={MANUAL_PAYMENT.whatsappUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center gap-1.5 hover:text-white">
+            <MessageCircle size={15} /> Get help on WhatsApp
+          </a>
+        </>
+      }
+    >
+      {confirmEmail ? (
+        <p className="flex items-start gap-3 text-sm leading-relaxed text-[#C6C1DD]">
+          <MailCheck size={24} className="flex-none c-bull" />
+          <span>
+            We sent a link to <strong className="text-white">{confirmEmail}</strong>. Open it, then{' '}
+            <Link to="/login" className="text-[#BBAAFF] underline">
+              sign in
+            </Link>{' '}
+            to pay for your plan.
+          </span>
+        </p>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="reg-name" className={labelCls}>
+              Full name
+            </label>
+            <input id="reg-name" required autoComplete="name" value={form.name} onChange={set('name')} className="ze-in" />
+          </div>
+          <div>
+            <label htmlFor="reg-phone" className={labelCls}>
+              WhatsApp number
+            </label>
+            <input
+              id="reg-phone"
+              required
+              type="tel"
+              autoComplete="tel"
+              placeholder="98765 43210"
+              value={form.phone}
+              onChange={set('phone')}
+              className="ze-in"
+            />
+          </div>
+          <div>
+            <label htmlFor="reg-email" className={labelCls}>
+              Email address
+            </label>
+            <input
+              id="reg-email"
+              required
+              type="email"
+              autoComplete="email"
+              value={form.email}
+              onChange={set('email')}
+              className="ze-in"
+            />
+          </div>
+          <div>
+            <label htmlFor="reg-password" className={labelCls}>
+              Choose a password (at least 8 characters)
+            </label>
+            <PasswordInput id="reg-password" required autoComplete="new-password" value={form.password} onChange={set('password')} />
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-3 text-sm leading-relaxed text-[#A9A4C4]">
+            <input
+              type="checkbox"
+              checked={agreed}
+              onChange={(e) => setAgreed(e.target.checked)}
+              className="mt-0.5 h-5 w-5 flex-none accent-[#7C5CFF]"
+            />
+            <span>
+              I agree to the <Link to="/terms" target="_blank" className="text-[#BBAAFF] underline">Terms</Link>,{' '}
+              <Link to="/privacy" target="_blank" className="text-[#BBAAFF] underline">Privacy Policy</Link> and{' '}
+              <Link to="/refund-policy" target="_blank" className="text-[#BBAAFF] underline">Refund Policy</Link>{' '}
+              (payments are non-refundable).
+            </span>
+          </label>
+
+          {exists && (
+            <p role="alert" className="rounded-[10px] bg-[#33240F] px-3.5 py-3 text-sm text-[#FFD9A8]">
+              This email already has an account.{' '}
+              <Link to="/login" className="underline">Sign in</Link> or{' '}
+              <Link to="/forgot-password" className="underline">reset your password</Link>.
             </p>
           )}
-        </div>
-
-        {confirmEmail ? (
-          <div className="text-center space-y-3">
-            <MailCheck size={30} className="mx-auto text-emerald-400" />
-            <p className="text-sm text-[var(--text-secondary)]">
-              We sent a link to <strong className="text-[var(--text-primary)]">{confirmEmail}</strong>. Open it, then{' '}
-              <Link to="/login" className="text-indigo-300 underline">
-                sign in
-              </Link>{' '}
-              to pay for your plan.
+          {error && (
+            <p role="alert" className="rounded-[10px] bg-[#351726] px-3.5 py-3 text-sm text-[#FFC2CC]">
+              {error}
             </p>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="reg-name" className={labelCls}>
-                Full name
-              </label>
-              <input id="reg-name" required autoComplete="name" value={form.name} onChange={set('name')} className={inputCls} />
-            </div>
-            <div>
-              <label htmlFor="reg-phone" className={labelCls}>
-                WhatsApp number
-              </label>
-              <input
-                id="reg-phone"
-                required
-                type="tel"
-                autoComplete="tel"
-                placeholder="98765 43210"
-                value={form.phone}
-                onChange={set('phone')}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label htmlFor="reg-email" className={labelCls}>
-                Email address
-              </label>
-              <input
-                id="reg-email"
-                required
-                type="email"
-                autoComplete="email"
-                value={form.email}
-                onChange={set('email')}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label htmlFor="reg-password" className={labelCls}>
-                Choose a password (at least 8 characters)
-              </label>
-              <div className="relative">
-                <input
-                  id="reg-password"
-                  required
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={form.password}
-                  onChange={set('password')}
-                  className={`${inputCls} pr-10`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((s) => !s)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-white"
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-            </div>
+          )}
 
-            <label className="flex items-start gap-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
-              <input
-                type="checkbox"
-                checked={agreed}
-                onChange={(e) => setAgreed(e.target.checked)}
-                className="mt-0.5 accent-indigo-500"
-              />
-              <span>
-                I agree to the <Link to="/terms" target="_blank" className="text-indigo-300 underline">Terms</Link>,{' '}
-                <Link to="/privacy" target="_blank" className="text-indigo-300 underline">Privacy Policy</Link> and{' '}
-                <Link to="/refund-policy" target="_blank" className="text-indigo-300 underline">Refund Policy</Link>{' '}
-                (payments are non-refundable).
-              </span>
-            </label>
-
-            {exists && (
-              <p role="alert" className="text-xs text-amber-300">
-                This email already has an account.{' '}
-                <Link to="/login" className="underline">Sign in</Link> or{' '}
-                <Link to="/forgot-password" className="underline">reset your password</Link>.
-              </p>
-            )}
-            {error && (
-              <p role="alert" className="text-xs text-rose-300">
-                {error}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 rounded-lg bg-[var(--accent-indigo)] text-white text-sm font-semibold hover:brightness-110 flex items-center justify-center gap-2 disabled:opacity-60"
-            >
-              {loading && <Loader2 className="animate-spin" size={16} />}
-              {loading ? 'Creating account...' : coupon ? 'Continue' : 'Continue to payment'}
-            </button>
-
-            <p className="text-center text-xs text-[var(--text-muted)]">
-              Already a member?{' '}
-              <Link to="/login" className="text-indigo-300 underline">
-                Sign in
-              </Link>
-            </p>
-          </form>
-        )}
-
-        <div className="mt-6 pt-4 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs">
-          <Link to="/" className="inline-flex items-center gap-1.5 text-[var(--text-muted)] hover:text-white">
-            <ArrowLeft size={13} /> Home
-          </Link>
-          <a
-            href={MANUAL_PAYMENT.whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-emerald-400 hover:underline"
+          <button
+            type="submit"
+            disabled={loading}
+            className="ze-btn ze-pri !min-h-[48px] w-full"
           >
-            <MessageCircle size={13} /> Need help?
-          </a>
-        </div>
-      </motion.div>
-    </div>
+            {loading && <Loader2 className="animate-spin" size={16} />}
+            {loading ? 'Creating account' : coupon ? 'Continue' : 'Continue to payment'}
+          </button>
+
+          <p className="text-center text-sm text-[#A9A4C4]">
+            Already a member?{' '}
+            <Link to="/login" className="text-[#BBAAFF] underline">
+              Sign in
+            </Link>
+          </p>
+        </form>
+      )}
+    </AuthShell>
   )
 }

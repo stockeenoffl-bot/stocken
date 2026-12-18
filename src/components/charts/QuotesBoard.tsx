@@ -1,4 +1,3 @@
-import { TrendingDown, TrendingUp } from 'lucide-react'
 import { useLiveQuotes } from '@/hooks/useLiveQuotes'
 import { fmtPrice } from '@/lib/candles'
 
@@ -9,60 +8,54 @@ interface Props {
   selected?: string
 }
 
-/** Live watchlist table powered by Alice Blue quotes. */
+/** Live watchlist. Tap a row to open it on the chart. */
 export default function QuotesBoard({ title, symbols, onSelect, selected }: Props) {
   const { quotes, dirs, loaded } = useLiveQuotes(symbols)
   return (
-    <div className="rounded-xl border border-[#1A2234] bg-[#0E1424] overflow-hidden">
-      <div className="px-4 py-2.5 border-b border-[#1A2234] flex items-center justify-between">
-        <h3 className="text-xs font-bold text-white">{title}</h3>
-        <span className="text-[10px] text-slate-500">Alice Blue live</span>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-[10px] uppercase text-slate-500 border-b border-[#1A2234]">
-              <th className="text-left px-4 py-2 font-semibold">Symbol</th>
-              <th className="text-right px-3 py-2 font-semibold">LTP</th>
-              <th className="text-right px-3 py-2 font-semibold">Chg</th>
-              <th className="text-right px-3 py-2 font-semibold">%</th>
-              <th className="text-right px-3 py-2 font-semibold hidden md:table-cell">High</th>
-              <th className="text-right px-3 py-2 font-semibold hidden md:table-cell">Low</th>
-            </tr>
-          </thead>
-          <tbody>
-            {symbols.map((s) => {
-              const q = quotes[s]
-              const up = (q?.change ?? 0) >= 0
-              return (
-                <tr
-                  key={s}
-                  onClick={() => onSelect?.(s)}
-                  className={`border-b border-[#131A2B] ${onSelect ? 'cursor-pointer hover:bg-[#141B2E]' : ''} ${selected === s ? 'bg-indigo-500/10' : ''}`}
-                >
-                  <td className="px-4 py-2 font-semibold text-slate-200">{q?.name && q.kind === 'equity' ? s : s}</td>
-                  <td className={`px-3 py-2 text-right font-mono font-bold transition-colors ${dirs[s] === 'up' ? 'text-emerald-300' : dirs[s] === 'down' ? 'text-rose-300' : 'text-white'}`}>
-                    {q ? fmtPrice(q.ltp) : loaded ? 'n/a' : '…'}
-                  </td>
-                  <td className={`px-3 py-2 text-right font-mono ${up ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {q ? `${up ? '+' : ''}${fmtPrice(q.change)}` : ''}
-                  </td>
-                  <td className={`px-3 py-2 text-right font-mono ${up ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {q && q.changePercent != null ? (
-                      <span className="inline-flex items-center gap-0.5">
-                        {up ? <TrendingUp size={11} /> : <TrendingDown size={11} />}
-                        {up ? '+' : ''}{q.changePercent.toFixed(2)}%
-                      </span>
-                    ) : ''}
-                  </td>
-                  <td className="px-3 py-2 text-right font-mono text-slate-400 hidden md:table-cell">{q ? fmtPrice(q.high) : ''}</td>
-                  <td className="px-3 py-2 text-right font-mono text-slate-400 hidden md:table-cell">{q ? fmtPrice(q.low) : ''}</td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <section className="ze-card overflow-hidden">
+      <h2 className="px-5 pb-2 pt-4 text-base font-bold">{title}</h2>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-[#2A2542] text-xs text-[#A9A4C4]">
+            <th scope="col" className="px-5 py-2 text-left font-semibold">Name</th>
+            <th scope="col" className="px-2 py-2 text-right font-semibold">Price</th>
+            <th scope="col" className="px-2 py-2 pr-5 text-right font-semibold">Change</th>
+            <th scope="col" className="hidden px-2 py-2 text-right font-semibold md:table-cell">High</th>
+            <th scope="col" className="hidden px-5 py-2 text-right font-semibold md:table-cell">Low</th>
+          </tr>
+        </thead>
+        <tbody>
+          {symbols.map((s) => {
+            const q = quotes[s]
+            const up = (q?.change ?? 0) >= 0
+            const dir = dirs[s]
+            return (
+              <tr key={s} className={`border-b border-[#1A172A] transition-colors last:border-0 hover:bg-[#141122] ${selected === s ? 'bg-[#1D1836]' : ''}`}>
+                <td className="px-5">
+                  <button type="button" className="min-h-[44px] w-full text-left font-bold" onClick={() => onSelect?.(s)}>
+                    {s}
+                  </button>
+                </td>
+                <td className="px-2 text-right font-bold">
+                  <span key={q?.ltp} className={dir === 'up' ? 'ze-tickup' : dir === 'down' ? 'ze-tickdn' : ''}>
+                    {q ? fmtPrice(q.ltp) : loaded ? '–' : '…'}
+                  </span>
+                </td>
+                <td className={`whitespace-nowrap px-2 pr-5 text-right font-semibold ${up ? 'c-bull' : 'c-bear'}`}>
+                  {q && (
+                    <>
+                      <span className="hidden sm:inline">{up ? '+' : '−'}{fmtPrice(Math.abs(q.change))} </span>
+                      {up ? '▲' : '▼'} {Math.abs(q.changePercent).toFixed(2)}%
+                    </>
+                  )}
+                </td>
+                <td className="hidden px-2 text-right text-[#A9A4C4] md:table-cell">{q && fmtPrice(q.high)}</td>
+                <td className="hidden px-5 text-right text-[#A9A4C4] md:table-cell">{q && fmtPrice(q.low)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </section>
   )
 }

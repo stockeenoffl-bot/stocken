@@ -1,353 +1,177 @@
-import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import {
-  TrendingUp,
-  TrendingDown,
-  FileText,
-  BarChart3,
-  Shield,
-  Lock,
-  Megaphone,
-  Radio,
-  X,
-  Clock,
-  ShieldCheck,
-} from 'lucide-react'
-import LiveChart from '@/components/charts/LiveChart'
-import StatCard from '@/components/StatCard'
-import { useMarket } from '@/contexts/MarketContext'
-import { useAuth } from '@/contexts/AuthContext'
-import { useLiveMarket } from '@/hooks/useLiveMarket'
-import { subscriptionService, type MySubscription } from '@/services/subscriptionService'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Megaphone, X } from 'lucide-react'
+import LiveChart from '@/components/charts/LiveChart'
+import LevelLadder from '@/components/LevelLadder'
+import PriceNow, { type LiveQuote } from '@/components/PriceNow'
+import { useMarket } from '@/contexts/MarketContext'
+import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { lakh, oiReading, useOiNow } from '@/hooks/useOiNow'
+import { px, publishedLevels } from '@/lib/levels'
+import { subscriptionService, type MySubscription } from '@/services/subscriptionService'
 
-const containerVariants = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { staggerChildren: 0.05 } },
+const SIDE = {
+  bullish: { tag: 't-bull', name: 'Bullish' },
+  bearish: { tag: 't-bear', name: 'Bearish' },
+  neutral: { tag: 't-side', name: 'Neutral' },
 }
 
-const itemVariants = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0 },
+const when = (t: number) => {
+  const d = new Date(t)
+  const time = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+  return d.toDateString() === new Date().toDateString()
+    ? `Today, ${time}`
+    : `${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}, ${time}`
 }
 
+/** Member home: the day's plan on a live chart. Everything shown here was published by the admin. */
 export default function Home() {
-  const { market } = useMarket()
-  const { isSuperAdmin, isAdmin, hasEditorAccess, hasAdminAccess } = useAuth()
+  const { market, setMarket } = useMarket()
+  const { data, alert, justUpdated, ready } = useLiveMarket(market)
+  const { levels, invalidation } = publishedLevels(data)
+  const oi = useOiNow(market)
 
-  // Everything below comes from what the admin published (database + realtime push)
-  const { data: liveData, alert, justUpdated, ready } = useLiveMarket(market)
-  const [dismissedAlert, setDismissedAlert] = useState<string | null>(null)
-  const flashAlert = alert && alert.id !== dismissedAlert ? alert : null
-
-  // Live subscription status (manually activated by the admin)
-  const [mySubscription, setMySubscription] = useState<MySubscription | null>(null)
+  const [quote, setQuote] = useState<LiveQuote | null>(null)
+  const [hot, setHot] = useState<string | null>(null)
+  const [closed, setClosed] = useState<string | null>(null)
+  const [plan, setPlan] = useState<MySubscription | null>(null)
   useEffect(() => {
-    subscriptionService
-      .getMySubscription()
-      .then(setMySubscription)
-      .catch(() => {})
+    subscriptionService.getMySubscription().then(setPlan).catch(() => undefined)
   }, [])
+  useEffect(() => {
+    setQuote(null)
+    setHot(null)
+  }, [market])
 
-  const published = Boolean(liveData.published)
-
-  const effectiveBias = liveData.bias || 'neutral'
-  const effectiveInvalidation = String(liveData.invalidationLevel || '-')
+  const published = Boolean(data.published)
+  const side = SIDE[data.bias] || SIDE.neutral
+  const fresh = published && new Date(data.lastUpdated).toDateString() === new Date().toDateString()
+  const price = quote?.q.ltp ?? null
+  const note = data.notes || ''
+  const line = data.biasStatement || (data.summary !== note ? data.summary : '')
+  const ending = plan && !plan.has_no_plan && plan.days_remaining > 0 && plan.days_remaining <= 7
+  const reading = oi && oiReading(oi)
 
   return (
-    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-5">
-      {/* Urgent Super Admin Flash Alert Banner */}
-      <AnimatePresence>
-        {flashAlert && flashAlert.active && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 shadow-md ${
-              flashAlert.severity === 'alert'
-                ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
-                : flashAlert.severity === 'warning'
-                ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                : 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-500/30 flex items-center justify-center flex-shrink-0">
-                <Megaphone size={16} className="text-rose-400 animate-bounce" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-black uppercase tracking-wider bg-rose-500 text-white px-1.5 py-0.2 rounded">
-                    LIVE ALERT
-                  </span>
-                  <span className="text-xs font-bold text-white">{flashAlert.title}</span>
-                </div>
-                <p className="text-xs text-[var(--text-secondary)] mt-0.5">{flashAlert.message}</p>
-              </div>
-            </div>
-            <button
-              onClick={() => setDismissedAlert(flashAlert.id)}
-              className="p-1 rounded text-[var(--text-muted)] hover:text-white hover:bg-white/10 transition-colors"
-              title="Dismiss Alert"
-            >
-              <X size={16} />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+    <div>
+      <h1 className="sr-only">Today's levels</h1>
 
-      <motion.div variants={itemVariants} className="flex flex-wrap justify-between items-center gap-2">
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-xl font-bold text-[var(--text-primary)]">Market Outlook ({market})</h1>
-          <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold border border-emerald-500/30">
-            <Radio size={10} className="animate-pulse" />
-            LIVE SYNCED
-          </span>
-          {justUpdated && (
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500 text-white font-bold animate-pulse">
-              ⚡ UPDATED JUST NOW
-            </span>
-          )}
+      {alert && alert.active && alert.id !== closed && (
+        <div role="alert" className={`ze-rise flex items-start gap-3 px-3.5 py-3 lg:px-5 ${alert.severity === 'alert' ? 'bg-[#351726]' : alert.severity === 'warning' ? 'bg-[#33240F]' : 'bg-[#1D1836]'}`}>
+          <Megaphone size={18} className={`mt-0.5 flex-none ${alert.severity === 'alert' ? 'c-bear' : alert.severity === 'warning' ? 'c-inv' : 'text-[#BBAAFF]'}`} />
+          <p className="min-w-0 flex-1 text-sm">
+            <strong>{alert.title}</strong> <span className="text-[#DAD6EA]">{alert.message}</span>
+          </p>
+          <button type="button" aria-label="Close this message" className="ze-tb -my-1" onClick={() => setClosed(alert.id)}>
+            <X size={17} />
+          </button>
         </div>
-
-        <div className="flex items-center gap-2">
-          {hasEditorAccess && (
-            <Link
-              to="/dashboard"
-              className="px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 text-xs font-bold border border-amber-500/30 hover:bg-amber-500/25 transition-colors flex items-center gap-1.5 shadow-sm"
-            >
-              <ShieldCheck size={13} className="text-amber-400" />
-              <span>{hasAdminAccess ? 'Admin Console' : 'Editor Dashboard'}</span>
-            </Link>
-          )}
-          <Link
-            to="/app/subscription"
-            className="px-3 py-1.5 rounded-lg bg-indigo-500/10 text-indigo-300 text-xs font-semibold hover:bg-indigo-500/20 transition-colors flex items-center gap-1.5 border border-indigo-500/20"
-          >
-            <span>My Plan & Validity</span>
-            {mySubscription && (
-              <span
-                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wide ${
-                  mySubscription.has_no_plan
-                    ? 'bg-slate-500/20 text-slate-300'
-                    : mySubscription.effective_status === 'active'
-                    ? mySubscription.days_remaining <= 7
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-emerald-500/20 text-emerald-300'
-                    : mySubscription.effective_status === 'trialing'
-                    ? 'bg-indigo-500/20 text-indigo-200'
-                    : 'bg-rose-500/20 text-rose-300'
-                }`}
-              >
-                {mySubscription.has_no_plan
-                  ? 'no plan'
-                  : (mySubscription.effective_status === 'active' ||
-                      mySubscription.effective_status === 'trialing' ||
-                      mySubscription.effective_status === 'cancelling')
-                  ? mySubscription.days_remaining > 0
-                    ? `${mySubscription.days_remaining}d left`
-                    : 'expiring'
-                  : 'expired'}
-              </span>
-            )}
+      )}
+      {ending && (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 bg-[#33240F] px-3.5 py-1 text-sm lg:px-5">
+          <span>
+            Your plan ends in {plan.days_remaining} {plan.days_remaining === 1 ? 'day' : 'days'}.
+          </span>
+          <Link to="/app/subscription" className="inline-flex min-h-[40px] items-center font-bold c-inv">
+            Renew now
           </Link>
         </div>
-      </motion.div>
+      )}
 
-      {/* Summary Stats */}
-      <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Market" value={market} sentiment="neutral" icon={<BarChart3 size={18} />} />
-        <StatCard
-          label="Overall Bias"
-          value={effectiveBias.toUpperCase()}
-          sentiment={effectiveBias}
-          icon={effectiveBias === 'bullish' ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
-        />
-        <StatCard
-          label="Support / Resistance"
-          value={`${liveData.resistanceZone?.from || liveData.supportZone?.from || '-'} - ${liveData.resistanceZone?.to || liveData.supportZone?.to || '-'}`}
-          sentiment="bullish"
-          sublabel="Key price zone"
-          icon={<Shield size={18} />}
-        />
-        <StatCard
-          label="Invalid Below/Above"
-          value={effectiveInvalidation}
-          sentiment="bearish"
-          sublabel="Trend invalidation"
-          icon={<TrendingDown size={18} />}
-        />
-      </motion.div>
-
-      {/* Verified Publication & Broadcast Info Banner */}
-      <motion.div
-        variants={itemVariants}
-        className="p-3.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm"
-      >
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600/30 border border-indigo-500/40 flex items-center justify-center flex-shrink-0">
-            <Radio size={16} className="text-indigo-400 animate-pulse" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-white text-xs">Official Analysis & Live Zones</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                ALICE BLUE LIVE FEED
-              </span>
-            </div>
-            <p className="text-slate-300 text-[11px] mt-0.5">
-              {published ? (
-                (isSuperAdmin || isAdmin) ? (
-                  <>Published by <strong className="text-white">{liveData.updatedBy || 'Admin'}</strong> &middot; Updates appear here automatically</>
-                ) : (
-                  <>Official analysis is live &middot; Updates appear here automatically</>
-                )
-              ) : ready ? (
-                <>No analysis published yet for {market}. It will appear here automatically.</>
-              ) : (
-                <>Loading latest analysis…</>
-              )}
-            </p>
-          </div>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 px-3.5 py-3 lg:px-5 lg:pb-0 lg:pt-3.5">
+        <div className="ze-seg w-full lg:w-auto" role="group" aria-label="Market">
+          {(['NIFTY 50', 'SENSEX'] as const).map((m) => (
+            <button key={m} type="button" aria-pressed={market === m} className={`flex-1 ${market === m ? 'on' : ''}`} onClick={() => setMarket(m)}>
+              {m}
+            </button>
+          ))}
         </div>
-        <div className="flex items-center gap-2 text-slate-400 font-mono text-[11px]">
-          <Clock size={13} className="text-indigo-400" />
-          <span>Published: <strong className="text-indigo-200">{liveData.publishedAtFormatted || '—'}</strong></span>
-        </div>
-      </motion.div>
-
-      {/* Live Alice Blue chart (read only for users) */}
-      <motion.div variants={itemVariants} className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-[var(--text-primary)]">Live Chart · {market}</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-semibold border border-emerald-500/20">
-              Alice Blue · Real-time
+        <PriceNow quote={quote} />
+        {published ? (
+          <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+            <span className={`ze-tag ${side.tag}`}>
+              <span className={`ze-dot ${fresh ? 'ze-pulse' : ''}`} /> {side.name}
             </span>
+            {line && <span className="font-semibold">{line}</span>}
+            {justUpdated ? <span className="ze-tag t-vio ze-popin">Just updated</span> : !fresh && <span className="ze-tag t-mute">From {when(data.lastUpdated)}</span>}
           </div>
-          <span className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
-            <Lock size={11} /> Zones & drawings are published live
-          </span>
-        </div>
+        ) : (
+          <span className="text-sm text-[#A9A4C4] lg:ml-auto">{ready ? `${market} levels are not published yet. They appear here by themselves.` : 'Loading the latest levels'}</span>
+        )}
+      </div>
 
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_330px] lg:gap-3.5 lg:px-5 lg:pt-3.5">
         <LiveChart
           symbol={market}
-          height={620}
-          defaultTimeframe={liveData.chartTimeframe || '15m'}
-          defaultRange={liveData.chartRange || '1W'}
-          bullishZone={published ? liveData.bullishZone || liveData.supportZone : undefined}
-          bullishZones={
-            published
-              ? liveData.bullishZones && liveData.bullishZones.length > 0
-                ? liveData.bullishZones
-                : ([liveData.bullishZone || liveData.supportZone, liveData.bullishZone2, liveData.bullishZone3].filter(Boolean) as any)
-              : undefined
-          }
-          bearishZone={published ? liveData.bearishZone || liveData.resistanceZone : undefined}
-          bearishZones={
-            published
-              ? liveData.bearishZones && liveData.bearishZones.length > 0
-                ? liveData.bearishZones
-                : ([liveData.bearishZone || liveData.resistanceZone, liveData.bearishZone2, liveData.bearishZone3].filter(Boolean) as any)
-              : undefined
-          }
-          liquidityZone={published ? liveData.liquidityZone : undefined}
-          invalidationLevel={published ? liveData.invalidationLevel : undefined}
-          drawings={published ? liveData.drawings || [] : []}
+          defaultTimeframe={data.chartTimeframe || '15m'}
+          defaultRange={data.chartRange || '1W'}
+          levels={levels}
+          invalidation={invalidation}
+          drawings={published ? data.drawings : undefined}
+          hot={hot}
+          onQuote={(q, dir) => setQuote({ q, dir })}
+          className="max-lg:rounded-none max-lg:border-x-0"
         />
-      </motion.div>
 
-      {/* Detailed Analysis Content */}
-      <motion.div variants={itemVariants} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Analysis Details - 100% Unlocked for All Users */}
-        <div className="rounded-lg border p-4 bg-[var(--bg-secondary)] border-[var(--border-subtle)] relative overflow-hidden flex flex-col justify-between shadow-sm">
-          <div>
-            <div className="flex items-center gap-2 mb-3">
-              <FileText size={16} className="text-[var(--accent-indigo)]" />
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Detailed Notes & Analysis</h3>
-            </div>
-            
-            <div className="space-y-3">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-[10px] uppercase font-bold text-[var(--accent-indigo)]">
-                  Live Commentary ({market})
-                </span>
-                <span className="text-[9px] font-mono text-[var(--text-muted)]">
-                  {published
-                    ? `Updated ${new Date(liveData.lastUpdated).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`
-                    : 'Not published yet'}
-                </span>
+        <aside className="flex flex-col gap-3 px-3.5 lg:gap-3.5 lg:px-0">
+          {levels.length + (invalidation ? 1 : 0) > 0 && (
+            <section className="ze-card ze-rise px-2 pb-2 pt-3.5" style={{ animationDelay: '70ms' }}>
+              <div className="flex items-center justify-between px-3 pb-2">
+                <h2 className="text-[15px] font-bold">Where price stands</h2>
+                <span className="text-xs text-[#8F89AE]">Tap to highlight</span>
               </div>
-              <p className="text-xs leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
-                {liveData.summary}
-              </p>
-              {liveData.notes && (
-                <p className="text-[11px] text-[var(--text-muted)] mt-2 italic">
-                  Note: {liveData.notes}
+              <LevelLadder levels={levels} invalidation={invalidation} price={price} hot={hot} onHot={setHot} />
+            </section>
+          )}
+          <section className="ze-card ze-rise flex-1 px-5 py-4" style={{ animationDelay: '140ms' }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold">Why these levels</h2>
+              {published && <span className="text-xs text-[#8F89AE]">{when(data.lastUpdated)}</span>}
+            </div>
+            <p className="mt-2.5 whitespace-pre-wrap text-sm leading-[1.65] text-[#D3CFE6]">
+              {published ? note || line || 'No explanation was added this time.' : "Today's explanation shows here once the levels are published."}
+            </p>
+          </section>
+        </aside>
+
+        {(invalidation || (oi && reading)) && (
+          <div className="grid gap-3 px-3.5 lg:col-span-2 lg:gap-3.5 lg:px-0 lg:[grid-template-columns:repeat(auto-fit,minmax(380px,1fr))]">
+            {invalidation && (
+              <section className="ze-card ze-rise p-5" style={{ animationDelay: '210ms' }}>
+                <p className="text-base font-extrabold c-inv">If price breaks {px(invalidation)}</p>
+                <p className="mt-1 text-sm text-[#A9A4C4]">
+                  The {data.bias === 'neutral' ? '' : `${data.bias} `}view no longer holds. Step back and wait for the next update.
                 </p>
-              )}
-            </div>
+              </section>
+            )}
+            {oi && reading && (
+              <section className="ze-card ze-rise p-5" style={{ animationDelay: '280ms' }}>
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold">Open interest</h2>
+                  <Link to="/app/oi" className="-my-2.5 inline-flex min-h-[44px] items-center text-sm font-bold text-[#A996FF] hover:text-[#C9BDFF]">
+                    Open OI data
+                  </Link>
+                </div>
+                <p className="mt-1 text-sm">
+                  <strong className={reading.cls}>{reading.head}.</strong> <span className="text-[#A9A4C4]">{reading.text}</span>
+                </p>
+                <div className="mt-3.5 flex h-2.5 gap-1" aria-hidden="true">
+                  <span className="ze-gr rounded-l-[5px] rounded-r-[2px] bg-[#FF6680]" style={{ flex: Math.max(1, Math.abs(oi.call)) }} />
+                  <span className="ze-gl rounded-l-[2px] rounded-r-[5px] bg-[#2BD9A8]" style={{ flex: Math.max(1, Math.abs(oi.put)) }} />
+                </div>
+                <div className="mt-2 flex justify-between text-[13px] font-bold">
+                  <span className="c-bear">Calls {lakh(oi.call)}</span>
+                  <span className="text-xs font-medium text-[#8F89AE]">
+                    {oi.date}, {oi.time.slice(0, 5)}
+                  </span>
+                  <span className="c-bull">Puts {lakh(oi.put)}</span>
+                </div>
+              </section>
+            )}
           </div>
-        </div>
-
-        {/* Support & Resistance Zones */}
-        <div className="rounded-lg border p-4 bg-[var(--bg-secondary)] border-[var(--border-subtle)] flex flex-col justify-between shadow-sm">
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Key Trading Zones</h4>
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-bold border border-emerald-500/20">
-                ACTIVE
-              </span>
-            </div>
-            
-            <div className="space-y-2.5 pt-1">
-              {(() => {
-                const bZones = (liveData.bullishZones && liveData.bullishZones.length > 0
-                  ? liveData.bullishZones
-                  : [liveData.bullishZone || liveData.supportZone, liveData.bullishZone2, liveData.bullishZone3]
-                ).filter((z) => z && z.from > 0 && z.to > 0)
-                const beZones = (liveData.bearishZones && liveData.bearishZones.length > 0
-                  ? liveData.bearishZones
-                  : [liveData.bearishZone || liveData.resistanceZone, liveData.bearishZone2, liveData.bearishZone3]
-                ).filter((z) => z && z.from > 0 && z.to > 0)
-
-                return (
-                  <>
-                    {bZones.map((z, idx) => (
-                      <div key={`hb_${idx}`} className="flex justify-between items-center text-xs pb-2 border-b border-[var(--border-subtle)]">
-                        <span className="text-emerald-400 font-bold">
-                          {bZones.length > 1 ? `Support / Bullish Zone ${idx + 1}` : 'Support / Bullish Zone'}
-                        </span>
-                        <span className="font-mono font-bold text-[var(--text-primary)]">
-                          {z.from} – {z.to}
-                        </span>
-                      </div>
-                    ))}
-                    {beZones.map((z, idx) => (
-                      <div key={`hbe_${idx}`} className="flex justify-between items-center text-xs pb-2 border-b border-[var(--border-subtle)]">
-                        <span className="text-rose-400 font-bold">
-                          {beZones.length > 1 ? `Resistance / Bearish Zone ${idx + 1}` : 'Resistance / Bearish Zone'}
-                        </span>
-                        <span className="font-mono font-bold text-[var(--text-primary)]">
-                          {z.from} – {z.to}
-                        </span>
-                      </div>
-                    ))}
-                  </>
-                )
-              })()}
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-amber-400 font-bold">Invalidation Level</span>
-                <span className="font-mono font-bold text-[var(--text-primary)]">
-                  {effectiveInvalidation}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </motion.div>
-
-
-    </motion.div>
+        )}
+      </div>
+      <p className="px-3.5 pt-4 text-xs text-[#8F89AE] lg:px-5">For education only, not investment advice.</p>
+    </div>
   )
 }

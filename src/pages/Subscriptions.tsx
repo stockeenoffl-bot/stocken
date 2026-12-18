@@ -41,8 +41,9 @@ import PaymentSettingsForm from '@/components/billing/PaymentSettingsForm'
 import CouponManager from '@/components/billing/CouponManager'
 import { periodLabel } from '@/services/couponService'
 import { useAuth } from '@/contexts/AuthContext'
+import StackTable from '@/components/StackTable'
 import { toast } from 'sonner'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -59,23 +60,30 @@ const fmtDate = (iso?: string | null) =>
     ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
     : '—'
 
+const TAB_OF: Record<string, string> = {
+  payments: 'requests',
+  coupons: 'coupon-management',
+  history: 'payments',
+  upi: 'payment-details',
+}
+
 const PAYMENT_METHODS = ['UPI', 'Bank Transfer', 'Cash', 'Other']
 
 /** Status chip config for a subscriber's computed status. */
 function statusChip(status: EffectiveStatus) {
   switch (status) {
     case 'active':
-      return { label: 'ACTIVE', cls: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' }
+      return { label: 'Active', cls: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' }
     case 'trialing':
-      return { label: 'FREE TRIAL', cls: 'bg-indigo-500/10 text-indigo-300 border border-indigo-500/30' }
+      return { label: 'Free access', cls: 'bg-indigo-500/10 text-indigo-300 border border-indigo-500/30' }
     case 'cancelling':
-      return { label: 'CANCELLING', cls: 'bg-amber-500/10 text-amber-400 border border-amber-500/30' }
+      return { label: 'Ends soon', cls: 'bg-amber-500/10 text-amber-400 border border-amber-500/30' }
     case 'cancelled':
-      return { label: 'CANCELLED', cls: 'bg-rose-500/10 text-rose-400 border border-rose-500/30' }
+      return { label: 'Cancelled', cls: 'bg-rose-500/10 text-rose-400 border border-rose-500/30' }
     case 'none':
-      return { label: 'NO ACTIVE PLAN', cls: 'bg-slate-500/10 text-slate-400 border border-slate-500/30' }
+      return { label: 'No plan', cls: 'bg-slate-500/10 text-slate-400 border border-slate-500/30' }
     default:
-      return { label: 'EXPIRED', cls: 'bg-rose-500/10 text-rose-400 border border-rose-500/30' }
+      return { label: 'Expired', cls: 'bg-rose-500/10 text-rose-400 border border-rose-500/30' }
   }
 }
 
@@ -94,7 +102,13 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const [requestPlan, setRequestPlan] = useState<SubscriptionPlan | null>(null)
 
   // ---------------------------------------------------------------- ADMIN STATE
-  const [activeSubTab, setActiveSubTab] = useState('subscribers')
+  // The menu links straight to a tab: ?tab=payments or ?tab=coupons
+  const [params, setParams] = useSearchParams()
+  const activeSubTab = TAB_OF[params.get('tab') || ''] || 'subscribers'
+  const setActiveSubTab = (id: string) => {
+    const name = Object.keys(TAB_OF).find((k) => TAB_OF[k] === id)
+    setParams(name ? { tab: name } : {}, { replace: true })
+  }
   const [subscribers, setSubscribers] = useState<AdminSubscriber[]>([])
   const [adminPayments, setAdminPayments] = useState<PaymentRow[]>([])
   const [loadingAdmin, setLoadingAdmin] = useState(true)
@@ -428,7 +442,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
     return (
       <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-6">
         <div>
-          <h1 className="text-xl font-bold text-[var(--text-primary)]">My Subscription & Profile</h1>
+          <h1 className="text-xl font-bold text-[var(--text-primary)]">My plan</h1>
           <p className="text-xs mt-1 text-[var(--text-muted)]">
             Manage your active plan, track validity dates, or upgrade your membership.
           </p>
@@ -833,7 +847,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const paidActiveCount = subscribers.filter(
     (s) => s.subscription && s.subscription.effective_status === 'active' && Number(s.subscription.price) > 0
   ).length
-  const trialsCount = subscribers.filter((s) => !s.subscription).length
+  const members = subscribers.filter((s) => s.role === 'user')
+  const trialsCount = members.filter((s) => !s.subscription).length
   const expiringSoon = subscribers.filter(
     (s) =>
       s.subscription &&
@@ -843,24 +858,24 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   ).length
 
   const subTabs: { id: string; label: string; badge?: number }[] = [
-    { id: 'subscribers', label: 'Subscribers' },
+    { id: 'subscribers', label: 'Plans' },
     {
       id: 'requests',
-      label: 'Payment Requests',
+      label: 'To check',
       badge: pendingRequests.length,
     },
-    { id: 'payments', label: 'Payments History' },
-    { id: 'payment-details', label: 'Payment Details' },
-    { id: 'coupon-management', label: 'Coupon Codes' },
+    { id: 'payments', label: 'Payment history' },
+    { id: 'payment-details', label: 'UPI details' },
+    { id: 'coupon-management', label: 'Coupon codes' },
   ]
 
   return (
     <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[var(--text-primary)]">Subscription & Billing Management</h1>
+          <h1 className="text-xl font-bold text-[var(--text-primary)]">Plans and payments</h1>
           <p className="text-xs mt-1 text-[var(--text-muted)]">
-            Manual billing — verify payments you received, then grant, extend or revoke subscriber plans.
+            Check payments you received, then start, extend or stop a member's plan.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -901,7 +916,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
             className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-[var(--accent-indigo)] text-white hover:brightness-110 transition-all shadow-md"
           >
             <Plus size={15} />
-            <span>Grant Subscription</span>
+            <span>Start a plan</span>
           </button>
         </div>
       </div>
@@ -909,19 +924,19 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
       {/* Quick Metrics Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="p-3.5 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)]">
-          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Total Users</span>
-          <h4 className="text-xl font-mono font-bold text-[var(--text-primary)] mt-0.5">{subscribers.length}</h4>
+          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Members</span>
+          <h4 className="text-xl font-mono font-bold text-[var(--text-primary)] mt-0.5">{members.length}</h4>
         </div>
         <div className="p-3.5 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)]">
-          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Active Paid</span>
+          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">On a paid plan</span>
           <h4 className="text-xl font-mono font-bold text-emerald-400 mt-0.5">{paidActiveCount}</h4>
         </div>
         <div className="p-3.5 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)]">
-          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Without Plan</span>
+          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Without a plan</span>
           <h4 className="text-xl font-mono font-bold text-[var(--accent-indigo)] mt-0.5">{trialsCount}</h4>
         </div>
         <div className="p-3.5 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)]">
-          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Pending Requests</span>
+          <span className="text-[10px] uppercase font-bold text-[var(--text-muted)] block">Payments to check</span>
           <h4 className="text-xl font-mono font-bold text-amber-400 mt-0.5">{pendingRequests.length}</h4>
         </div>
       </div>
@@ -986,7 +1001,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                  <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[860px]">
+                  <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)] md:min-w-[860px]">
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                         <th className="p-3">Subscriber</th>
@@ -1100,7 +1115,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                         </tr>
                       )}
                     </tbody>
-                  </table>
+                  </StackTable>
                 </div>
               )}
 
@@ -1117,7 +1132,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
           {activeSubTab === 'requests' && (
             <div className="space-y-4">
               <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Pending Payment Verifications</h3>
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Payments to check</h3>
                 <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
                   First check that the UTR and amount are in your bank or UPI app, because screenshots can be faked.
                   Approve then unlocks the account and starts the plan.
@@ -1145,7 +1160,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               )}
 
               <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[760px]">
+                <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)] md:min-w-[760px]">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                       <th className="p-3">Subscriber</th>
@@ -1245,7 +1260,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                       </tr>
                     )}
                   </tbody>
-                </table>
+                </StackTable>
               </div>
             </div>
           )}
@@ -1261,7 +1276,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[720px]">
+                <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)] md:min-w-[720px]">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                       <th className="p-3">Subscriber</th>
@@ -1321,7 +1336,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                       </tr>
                     )}
                   </tbody>
-                </table>
+                </StackTable>
               </div>
             </div>
           )}

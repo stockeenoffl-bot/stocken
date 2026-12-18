@@ -1,918 +1,397 @@
-import { useState, useEffect } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
-import { Link, useNavigate } from 'react-router-dom'
-import {
-  TrendingUp,
-  TrendingDown,
-  CheckCircle2,
-  FileText,
-  BarChart3,
-  Shield,
-  Target,
-  Cpu,
-  ArrowUpRight,
-  Zap,
-  Server,
-  PenSquare,
-  Bell,
-  Users as UsersIcon,
-  Radio,
-  Megaphone,
-  Send,
-  Eye,
-  RefreshCw,
-  ShieldAlert,
-  Sparkles,
-  Check,
-} from 'lucide-react'
-import LiveChart from '@/components/charts/LiveChart'
-import QuotesBoard from '@/components/charts/QuotesBoard'
-import StatCard from '@/components/StatCard'
-import { useMarket } from '@/contexts/MarketContext'
-import { useAuth } from '@/contexts/AuthContext'
-import { userService } from '@/services/userService'
-import { aliceBlueService } from '@/services/aliceBlueService'
-import { broadcastSyncService, type LiveMarketData, type FlashAlert } from '@/services/broadcastSyncService'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import PriceNow from '@/components/PriceNow'
+import { PageBody } from '@/components/layout/DashboardLayout'
+import { useAuth } from '@/contexts/AuthContext'
+import { useMarket } from '@/contexts/MarketContext'
+import { useLiveMarket } from '@/hooks/useLiveMarket'
+import { useLiveQuotes } from '@/hooks/useLiveQuotes'
+import { LEVEL, hi, lo, publishedLevels } from '@/lib/levels'
+import { broadcastSyncService, type FlashAlert } from '@/services/broadcastSyncService'
+import { couponService, periodLabel, type Coupon } from '@/services/couponService'
+import { marketDataService } from '@/services/marketDataService'
+import { paymentService, whatsappLink } from '@/services/paymentService'
+import { errMsg, subscriptionService, type AdminSubscriber, type PaymentRow } from '@/services/subscriptionService'
 
-const containerVariants = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { staggerChildren: 0.05 } },
+type Index = 'NIFTY 50' | 'SENSEX'
+
+const isToday = (t: number) => new Date(t).toDateString() === new Date().toDateString()
+const clock = (t: number) => new Date(t).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+const day = (t: number | string) => new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+const rupees = (v: number | string) => `₹${Number(v).toLocaleString('en-IN')}`
+function ago(iso: string) {
+  const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  if (min < 1) return 'Just now'
+  if (min < 60) return `${min} min ago`
+  if (min < 1440) return `${Math.round(min / 60)} hr ago`
+  return day(iso)
 }
 
-const itemVariants = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0 },
-}
-
-export default function Dashboard() {
-  const { market } = useMarket()
-  const { hasAdminAccess, isEditor, canViewSubscriptions } = useAuth()
-  const navigate = useNavigate()
-  const [activeSubTab, setActiveSubTab] = useState('analysis')
-  const [stats, setStats] = useState({ totalUsers: 0, proUsers: 0 })
-  const [recentUsers, setRecentUsers] = useState<any[]>([])
-  const [brokerConnected, setBrokerConnected] = useState(false)
-  const [brokerConfigured, setBrokerConfigured] = useState(false)
-
-  // Real-Time Broadcaster State (Synced Live to All Normal Users)
-  const [liveData, setLiveData] = useState<LiveMarketData>(broadcastSyncService.getMarketData(market))
-  const [editBias, setEditBias] = useState<'bullish' | 'bearish' | 'neutral'>(liveData.bias)
-  const [editSummary, setEditSummary] = useState(liveData.summary)
-  const [editInvalidation, setEditInvalidation] = useState(String(liveData.invalidationLevel))
-  const [editSupportFrom, setEditSupportFrom] = useState(String(liveData.supportZone?.from || ''))
-  const [editSupportTo, setEditSupportTo] = useState(String(liveData.supportZone?.to || ''))
-  const [editResFrom, setEditResFrom] = useState(String(liveData.resistanceZone?.from || ''))
-  const [editResTo, setEditResTo] = useState(String(liveData.resistanceZone?.to || ''))
-  const [isBroadcasting, setIsBroadcasting] = useState(false)
-
-  // Urgent Flash Announcement State
-  const [alertTitle, setAlertTitle] = useState('')
-  const [alertMsg, setAlertMsg] = useState('')
-  const [alertSeverity, setAlertSeverity] = useState<'info' | 'warning' | 'alert' | 'success'>('alert')
-  const [currentAlert, setCurrentAlert] = useState<FlashAlert | null>(broadcastSyncService.getUrgentAlert())
-
+function MarketCard({ name, delay }: { name: Index; delay: number }) {
+  const { setMarket } = useMarket()
+  const { data, ready } = useLiveMarket(name)
+  const symbols = useMemo(() => [name], [name])
+  const { quotes, dirs } = useLiveQuotes(symbols)
+  const quote = quotes[name] ? { q: quotes[name], dir: dirs[name] || ('flat' as const) } : null
+  const [closes, setCloses] = useState<number[]>([])
   useEffect(() => {
-    const data = broadcastSyncService.getMarketData(market)
-    setLiveData(data)
-    setEditBias(data.bias)
-    setEditSummary(data.summary)
-    setEditInvalidation(String(data.invalidationLevel))
-    setEditSupportFrom(String(data.supportZone?.from || ''))
-    setEditSupportTo(String(data.supportZone?.to || ''))
-    setEditResFrom(String(data.resistanceZone?.from || ''))
-    setEditResTo(String(data.resistanceZone?.to || ''))
-
-    let hydrated = broadcastSyncService.isReady()
-    const unsubscribe = broadcastSyncService.subscribe(() => {
-      const refreshed = broadcastSyncService.getMarketData(market)
-      setLiveData(refreshed)
-      setCurrentAlert(broadcastSyncService.getUrgentAlert())
-      // First time the database state arrives: fill the form with what is currently published
-      if (!hydrated && broadcastSyncService.isReady()) {
-        hydrated = true
-        setEditBias(refreshed.bias)
-        setEditSummary(refreshed.summary)
-        setEditInvalidation(String(refreshed.invalidationLevel))
-        setEditSupportFrom(String(refreshed.supportZone?.from || ''))
-        setEditSupportTo(String(refreshed.supportZone?.to || ''))
-        setEditResFrom(String(refreshed.resistanceZone?.from || ''))
-        setEditResTo(String(refreshed.resistanceZone?.to || ''))
-      }
-    })
-    return () => unsubscribe()
-  }, [market])
-
-  const handleBroadcast = async () => {
-    setIsBroadcasting(true)
-    try {
-      const updated = await broadcastSyncService.broadcastMarketUpdate(market, {
-        bias: editBias,
-        summary: editSummary,
-        invalidationLevel: Number(editInvalidation) || editInvalidation,
-        supportZone: {
-          from: Number(editSupportFrom) || liveData.supportZone.from,
-          to: Number(editSupportTo) || liveData.supportZone.to,
-        },
-        resistanceZone: {
-          from: Number(editResFrom) || liveData.resistanceZone.from,
-          to: Number(editResTo) || liveData.resistanceZone.to,
-        },
-      })
-      setLiveData(updated)
-      toast.success(`⚡ Published! Every user's ${market} view updates within a second.`)
-    } catch (err: any) {
-      toast.error('Failed to broadcast: ' + err.message)
-    } finally {
-      setIsBroadcasting(false)
+    let alive = true
+    marketDataService
+      .getCandles(name, '15m', '1W')
+      .then((c) => alive && setCloses(c.slice(-90).map((x) => x.close)))
+      .catch(() => undefined)
+    return () => {
+      alive = false
     }
-  }
+  }, [name])
 
-  const handlePostAlert = async () => {
-    if (!alertTitle.trim() || !alertMsg.trim()) {
-      return toast.error('Please enter an alert title and message')
-    }
-    try {
-      const created = await broadcastSyncService.broadcastUrgentAlert({
-        title: alertTitle,
-        message: alertMsg,
-        severity: alertSeverity,
-      })
-      setCurrentAlert(created)
-      setAlertTitle('')
-      setAlertMsg('')
-      toast.success('Urgent Market Alert pushed to all users!')
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to push alert')
-    }
-  }
-
-  const handleClearAlert = async () => {
-    try {
-      await broadcastSyncService.clearUrgentAlert()
-      setCurrentAlert(null)
-      toast.info('Urgent Market Alert cleared for all users.')
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to clear alert')
-    }
-  }
-
-  useEffect(() => {
-    async function fetchStats() {
-      try {
-        const data = await userService.getDashboardStats()
-        setStats(data)
-        const usersData = await userService.getAllUsers()
-        setRecentUsers(usersData)
-      } catch (err) {
-        console.error('Failed to fetch dashboard stats', err)
-      }
-    }
-    fetchStats()
-
-    const checkBroker = () => {
-      setBrokerConfigured(aliceBlueService.isConfigured())
-      setBrokerConnected(aliceBlueService.isConfigured() && aliceBlueService.isSessionActive())
-    }
-    checkBroker()
-    void aliceBlueService.refreshStatus().then(checkBroker)
-
-    const onStatusChange = () => checkBroker()
-    window.addEventListener('aliceblue-status-change', onStatusChange)
-    return () => window.removeEventListener('aliceblue-status-change', onStatusChange)
-  }, [])
-
-  const subTabs = [
-    { id: 'analysis', label: 'Index Analysis' },
-    { id: 'indian-markets', label: '🇮🇳 Indian Market Hub' },
-    { id: 'total-users', label: 'Total Users' },
-    { id: 'active-users', label: 'Active Users Today' },
-    ...(canViewSubscriptions ? [{ id: 'premium-members', label: 'Premium Members' }] : []),
-    { id: 'free-members', label: 'Free Members' },
-    { id: 'new-registrations', label: 'New Registrations' },
-    ...(canViewSubscriptions ? [{ id: 'monthly-revenue', label: 'Monthly Revenue' }] : []),
-    { id: 'website-visitors', label: 'Website Visitors' }
-  ]
+  const { levels, invalidation } = publishedLevels(data)
+  const fresh = Boolean(data.published) && isToday(data.lastUpdated)
+  const line = quote && closes.length ? [...closes.slice(0, -1), quote.q.ltp] : closes
+  const middle = line[line.length - 1] || 0
+  const near = [...levels.flatMap((z) => [z.from, z.to]), invalidation ?? 0].filter((p) => Math.abs(p - middle) < middle * 0.012)
+  const top = Math.max(...line, ...near)
+  const bottom = Math.min(...line, ...near)
+  const y = (p: number) => 3 + ((top - p) / (top - bottom || 1)) * 84
 
   return (
-    <motion.div variants={containerVariants} initial="hidden" animate="show" className="space-y-5">
-      {/* Top System Health & Broker Status Banner */}
-      <motion.div
-        variants={itemVariants}
-        className="p-4 rounded-xl border bg-gradient-to-r from-[var(--bg-secondary)] via-[var(--bg-secondary)] to-[var(--bg-tertiary)] border-[var(--border-subtle)] flex flex-col md:flex-row md:items-center md:justify-between gap-4 shadow-sm"
-      >
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-2.5">
-            <div
-              className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                brokerConnected
-                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                  : brokerConfigured
-                  ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                  : 'bg-indigo-500/15 text-indigo-400 border border-indigo-500/30'
-              }`}
-            >
-              <Cpu size={18} />
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-[var(--text-primary)]">
-                  {hasAdminAccess ? 'Alice Blue ANT A3 Broker' : 'Market Analysis Console'}
-                </span>
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    brokerConnected ? 'bg-emerald-400 animate-pulse' : brokerConfigured ? 'bg-amber-400' : 'bg-slate-400'
-                  }`}
-                />
-              </div>
-              <div className="text-[10px] text-[var(--text-muted)]">
-                {brokerConnected
-                  ? 'Connected & Streaming Live Indian Ticks'
-                  : brokerConfigured
-                  ? 'Credentials Configured (Generate Session Token)'
-                  : hasAdminAccess ? 'Setup Required: App ID & Secret Needed' : 'Real-time Charting & Zones Active'}
-              </div>
-            </div>
-          </div>
+    <section className="ze-card ze-rise px-5 py-[18px]" style={{ animationDelay: `${delay}ms` }}>
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-bold">{name}</h2>
+        <span className={`ze-tag ${fresh ? 't-bull' : 't-side'}`}>
+          <span className={`ze-dot ${fresh ? 'ze-pulse' : ''}`} />
+          {fresh ? 'Live' : data.published ? 'Not updated today' : ready ? 'Nothing published' : 'Loading'}
+        </span>
+      </div>
+      <div className="mt-2 flex flex-wrap items-baseline gap-x-3">
+        <PriceNow quote={quote} />
+        {data.published && data.biasStatement && (
+          <span className={`font-bold ${data.bias === 'bullish' ? 'c-bull' : data.bias === 'bearish' ? 'c-bear' : 'c-inv'}`}>{data.biasStatement}</span>
+        )}
+      </div>
+      <div className="mt-2.5 h-[90px]">
+        {line.length > 1 && (
+          <svg className="ze-wipe0 block h-full w-full overflow-hidden" viewBox="0 0 400 90" preserveAspectRatio="none" role="img" aria-label={`${name} price line with the marked zones`}>
+            {levels.map((z) => (
+              <rect key={z.id} x="0" width="400" y={y(hi(z))} height={Math.max(1, y(lo(z)) - y(hi(z)))} fill={LEVEL[z.type].color} opacity=".16" />
+            ))}
+            <polyline
+              points={line.map((v, i) => `${((i / (line.length - 1)) * 400).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}
+              fill="none"
+              stroke="#A996FF"
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+        )}
+      </div>
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[13px] text-[#A9A4C4]">
+          {data.published ? (fresh ? `Published today, ${clock(data.lastUpdated)}` : `Last published ${day(data.lastUpdated)}, ${clock(data.lastUpdated)}`) : ready ? 'Members see nothing yet' : ''}
+        </span>
+        <Link to="/create" onClick={() => setMarket(name)} className={`ze-btn ${fresh ? 'ze-sec' : 'ze-pri ze-ready'}`}>
+          {fresh ? 'Edit levels' : 'Mark levels'}
+        </Link>
+      </div>
+    </section>
+  )
+}
 
-          <div className="h-6 w-[1px] bg-[var(--border-subtle)] hidden sm:block" />
+function Payments({ rows, onDone }: { rows: PaymentRow[]; onDone: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [done, setDone] = useState<Record<string, { row: PaymentRow; until: string }>>({})
+  const list = [...Object.values(done).map((d) => d.row), ...rows.filter((r) => !done[r.id])]
 
-          <div className="flex items-center gap-2">
-            <Server size={14} className="text-emerald-400" />
-            <div>
-              <span className="text-[10px] font-bold text-[var(--text-primary)] block">Cloud DB</span>
-              <span className="text-[9px] text-emerald-400 font-mono">Supabase Online</span>
-            </div>
-          </div>
+  const approve = async (p: PaymentRow) => {
+    setBusy(p.id)
+    try {
+      const until = await paymentService.approve(p.id)
+      setDone((d) => ({ ...d, [p.id]: { row: p, until } }))
+      toast.success(`${p.profiles?.full_name || 'The member'} is active until ${day(until)}.`)
+    } catch (err) {
+      toast.error(errMsg(err))
+    } finally {
+      setBusy(null)
+      onDone()
+    }
+  }
+  const openProof = async (path: string) => {
+    // Open the tab right away: browsers block pop-ups opened after a network call
+    const tab = window.open('', '_blank')
+    try {
+      const url = await paymentService.getProofUrl(path)
+      if (tab) {
+        tab.opener = null
+        tab.location.href = url
+      } else toast.error('Allow pop-ups to view the screenshot.')
+    } catch (err) {
+      tab?.close()
+      toast.error('Could not open the screenshot: ' + errMsg(err))
+    }
+  }
 
-          <div className="h-6 w-[1px] bg-[var(--border-subtle)] hidden sm:block" />
-
-          <div className="flex items-center gap-2">
-            <Zap size={14} className="text-blue-400" />
-            <div>
-              <span className="text-[10px] font-bold text-[var(--text-primary)] block">Data Feeds</span>
-              <span className="text-[9px] text-blue-400 font-mono">Real-time / Smart Caching</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Quick Admin Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          {hasAdminAccess && (
-            <Link
-              to="/broker"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--accent-indigo)] text-white hover:brightness-110 transition-all shadow-sm"
-            >
-              <Cpu size={13} />
-              <span>Configure Alice Blue API</span>
-              <ArrowUpRight size={12} />
-            </Link>
-          )}
-          <Link
-            to="/create"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white hover:border-[var(--accent-indigo)] transition-all"
-          >
-            <PenSquare size={13} />
-            <span>Publish Analysis</span>
-          </Link>
-          <Link
-            to="/users"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white hover:border-[var(--accent-indigo)] transition-all"
-          >
-            <UsersIcon size={13} />
-            <span>Users</span>
-          </Link>
-        </div>
-      </motion.div>
-
-      {/* Horizontal Sub Tabs Bar */}
-      <motion.div variants={itemVariants} className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] w-fit">
-        {subTabs.map((sub) => {
-          const isActive = activeSubTab === sub.id
-          return (
-            <button
-              key={sub.id}
-              onClick={() => setActiveSubTab(sub.id)}
-              className="px-4 py-1.5 rounded-md text-sm font-medium transition-all duration-200"
-              style={{
-                backgroundColor: isActive ? 'var(--accent-indigo)' : 'transparent',
-                color: isActive ? '#fff' : 'var(--text-secondary)',
-              }}
-            >
-              {sub.label}
-            </button>
+  return (
+    <section className="ze-card ze-rise lg:col-span-2" style={{ animationDelay: '210ms' }}>
+      <div className="flex items-center justify-between px-4 pb-3 pt-4 lg:px-5">
+        <h2 className="text-base font-bold">Payments to check</h2>
+        <span className={`ze-tag ${rows.length ? 't-side' : 't-bull'}`}>{rows.length ? `${rows.length} waiting` : 'All checked'}</span>
+      </div>
+      {!list.length && <p className="border-t border-[#1D1930] px-4 py-5 text-sm text-[#A9A4C4] lg:px-5">New payments show up here as soon as a member sends them.</p>}
+      {list.map((p) => {
+        const ok = done[p.id]
+        const hello =
+          ok &&
+          whatsappLink(
+            p.profiles?.phone,
+            `Hi ${p.profiles?.full_name || ''}, welcome to Zonal Edge! Your ${p.metadata?.plan_name || 'plan'} is active until ${day(ok.until)}. Sign in with ${p.profiles?.email} at ${window.location.origin}/login`
           )
-        })}
-      </motion.div>
+        return (
+          <div
+            key={p.id}
+            className="grid grid-cols-[1fr_auto] items-center gap-3 border-t border-[#1D1930] px-4 py-3.5 text-sm transition-colors hover:bg-[#141122] lg:grid-cols-[1.3fr_1.2fr_1.1fr_330px] lg:px-5 lg:py-3"
+          >
+            <div className="min-w-0">
+              <strong className="block truncate">{p.profiles?.full_name || 'New member'}</strong>
+              <span className="block truncate text-[13px] text-[#8F89AE]">{p.profiles?.phone || p.profiles?.email}</span>
+            </div>
+            <div className="text-right lg:text-left">
+              <strong>{rupees(p.amount)}</strong>
+              <span className="block text-[13px] text-[#8F89AE]">
+                {(p.metadata?.plan_name || 'Plan').replace(' Subscription', '')}
+                {p.metadata?.coupon_code && `, code ${p.metadata.coupon_code}`}
+              </span>
+            </div>
+            <div className="col-span-2 lg:col-span-1">
+              <span className="break-all font-semibold">UTR {p.metadata?.reference || 'not given'}</span>
+              <span className="block text-[13px] text-[#8F89AE]">{ago(p.created_at)}</span>
+            </div>
+            {ok ? (
+              <div className="ze-popin col-span-2 flex flex-wrap items-center gap-2 lg:col-span-1 lg:justify-end">
+                <span className="ze-tag t-bull">Active until {day(ok.until)}</span>
+                {hello && (
+                  <a href={hello} target="_blank" rel="noopener noreferrer" className="ze-btn ze-sec">
+                    Send welcome
+                  </a>
+                )}
+              </div>
+            ) : (
+              <div className="col-span-2 grid grid-cols-[1fr_1fr_1.4fr] gap-2 lg:col-span-1 lg:flex lg:justify-end">
+                <button type="button" className="ze-btn ze-sec !px-3" disabled={!p.proof_path} onClick={() => void openProof(p.proof_path!)}>
+                  Screenshot
+                </button>
+                <Link to="/subscriptions?tab=payments" className="ze-btn ze-sec !px-3">
+                  Decline
+                </Link>
+                <button type="button" className="ze-btn ze-ok" disabled={busy !== null} onClick={() => void approve(p)}>
+                  {busy === p.id && <Loader2 size={15} className="animate-spin" />} Approve
+                </button>
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </section>
+  )
+}
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={activeSubTab}
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -10 }}
-          transition={{ duration: 0.2 }}
+function Message() {
+  const [alert, setAlert] = useState<FlashAlert | null>(() => broadcastSyncService.getUrgentAlert())
+  const [title, setTitle] = useState('')
+  const [text, setText] = useState('')
+  const [severity, setSeverity] = useState<FlashAlert['severity']>('info')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => broadcastSyncService.subscribe(() => setAlert(broadcastSyncService.getUrgentAlert())), [])
+
+  const run = async (job: () => Promise<unknown>, done: string) => {
+    setBusy(true)
+    try {
+      await job()
+      toast.success(done)
+      setTitle('')
+      setText('')
+    } catch (err) {
+      toast.error(errMsg(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="ze-card ze-rise px-5 py-[18px] lg:col-span-2" style={{ animationDelay: '350ms' }}>
+      <h2 className="text-base font-bold">Message to members</h2>
+      {alert ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[#1D1836] px-3.5 py-3">
+          <p className="min-w-0 flex-1 text-sm">
+            <strong>{alert.title}</strong> {alert.message}
+            <span className="block text-xs text-[#A9A4C4]">Members see this on top of Today since {clock(alert.timestamp)}. It goes away after 12 hours.</span>
+          </p>
+          <button type="button" className="ze-btn ze-sec" disabled={busy} onClick={() => void run(() => broadcastSyncService.clearUrgentAlert(), 'Message removed')}>
+            Remove
+          </button>
+        </div>
+      ) : (
+        <form
+          className="mt-3 grid gap-2.5 lg:grid-cols-[1fr_2fr_auto_auto]"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void run(() => broadcastSyncService.broadcastUrgentAlert({ title: title.trim(), message: text.trim(), severity }), 'Sent. Members see it now.')
+          }}
         >
-          {/* 1. INDEX ANALYSIS VIEW */}
-          {activeSubTab === 'analysis' && (
-            <div className="space-y-5">
-              {/* Real-Time Live Synced Summary Stats */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatCard label="Market" value={market} sentiment="neutral" icon={<BarChart3 size={18} />} />
-                <StatCard
-                  label="Overall Bias"
-                  value={liveData.bias.toUpperCase()}
-                  sentiment={liveData.bias}
-                  icon={liveData.bias === 'bullish' ? <TrendingUp size={18} /> : <TrendingDown size={18} />}
-                />
-                <StatCard
-                  label="Support / Resistance"
-                  value={`${liveData.resistanceZone?.from || liveData.supportZone?.from || '-'} - ${liveData.resistanceZone?.to || liveData.supportZone?.to || '-'}`}
-                  sentiment="bullish"
-                  sublabel="Key price zone"
-                  icon={<Shield size={18} />}
-                />
-                <StatCard
-                  label="Invalid Below/Above"
-                  value={String(liveData.invalidationLevel)}
-                  sentiment="bearish"
-                  sublabel="Trend invalidation"
-                  icon={<TrendingDown size={18} />}
-                />
-              </div>
+          <input className="ze-in" aria-label="Title" placeholder="Title, for example RBI policy at 10 AM" required maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <input className="ze-in" aria-label="Message" placeholder="What should members know?" required maxLength={300} value={text} onChange={(e) => setText(e.target.value)} />
+          <select className="ze-in" aria-label="Kind of message" value={severity} onChange={(e) => setSeverity(e.target.value as FlashAlert['severity'])}>
+            <option value="info">Information</option>
+            <option value="warning">Be careful</option>
+            <option value="alert">Urgent</option>
+          </select>
+          <button type="submit" className="ze-btn ze-pri" disabled={busy || !title.trim() || !text.trim()}>
+            {busy && <Loader2 size={15} className="animate-spin" />} Send
+          </button>
+        </form>
+      )}
+    </section>
+  )
+}
 
-              {/* SUPER ADMIN LIVE MARKET BROADCASTER WIDGET */}
-              <div className="p-5 rounded-xl border bg-gradient-to-br from-[var(--bg-secondary)] via-[var(--bg-secondary)] to-[var(--bg-tertiary)] border-indigo-500/30 shadow-md space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                      <Sparkles size={16} />
+const couponGives = (c: Coupon) => {
+  const plan = c.plan_slug ? ` ${c.plan_slug} plan` : ' any plan'
+  if (c.kind === 'free') return `${periodLabel(c.access_period)} of free access`
+  return `${c.kind === 'percent' ? `${c.value}%` : rupees(c.value)} off${plan}${c.access_period ? `, ${periodLabel(c.access_period)} of access` : ''}`
+}
+
+/** Admin home: what needs doing today. */
+export default function Dashboard() {
+  const { hasAdminAccess } = useAuth()
+  const nifty = useLiveMarket('NIFTY 50')
+  const sensex = useLiveMarket('SENSEX')
+  const [payments, setPayments] = useState<PaymentRow[]>([])
+  const [members, setMembers] = useState<AdminSubscriber[] | null>(null)
+  const [coupons, setCoupons] = useState<Coupon[]>([])
+
+  const load = useCallback(async () => {
+    const [p, m, c] = await Promise.allSettled([subscriptionService.getAdminPayments('created'), subscriptionService.getAllSubscribers(), couponService.list()])
+    if (p.status === 'fulfilled') setPayments(p.value.filter((r) => r.status === 'created'))
+    if (m.status === 'fulfilled') setMembers(m.value)
+    if (c.status === 'fulfilled') setCoupons(c.value)
+  }, [])
+  useEffect(() => {
+    if (!hasAdminAccess) return
+    void load()
+    const id = setInterval(() => {
+      if (!document.hidden) void load()
+    }, 30000)
+    return () => clearInterval(id)
+  }, [hasAdminAccess, load])
+
+  const clients = (members || []).filter((m) => m.role === 'user')
+  const running = clients.filter((m) => m.subscription && ['active', 'trialing', 'cancelling'].includes(m.subscription.effective_status))
+  const paid = running.filter((m) => m.subscription!.effective_status !== 'trialing' && Number(m.subscription!.price) > 0)
+  const ending = running.filter((m) => m.subscription!.days_remaining <= 7).sort((a, b) => a.subscription!.days_remaining - b.subscription!.days_remaining)
+
+  const unmarked = [
+    ['NIFTY 50', nifty],
+    ['SENSEX', sensex],
+  ].filter(([, m]) => typeof m === 'object' && !(m.data.published && isToday(m.data.lastUpdated)))
+  const weekend = [0, 6].includes(new Date().getDay())
+  const todo = !(nifty.ready && sensex.ready) ? [] : [
+    !weekend && unmarked.length ? `${unmarked.map(([n]) => n as string).join(' and ')} levels are not marked yet` : '',
+    payments.length ? `${payments.length} ${payments.length === 1 ? 'payment needs' : 'payments need'} checking` : '',
+  ].filter(Boolean)
+
+  const stat = (label: string, value: number, cls = ''): ReactNode => (
+    <div className="px-4 py-3.5 lg:px-5 lg:py-4">
+      <div className="text-[13px] text-[#8F89AE]">{label}</div>
+      <strong key={String(members === null)} className={`ze-popin inline-block text-[22px] font-extrabold ${cls}`}>
+        {members ? value : '–'}
+      </strong>
+    </div>
+  )
+
+  return (
+    <PageBody>
+      <div className="grid gap-3 lg:grid-cols-2 lg:gap-3.5">
+        <div className="ze-rise lg:col-span-2">
+          <h1 className="text-2xl font-extrabold">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</h1>
+          <p className="mt-0.5 text-sm text-[#A9A4C4]">{todo.length ? `${todo.join(', and ')}.` : weekend ? 'The market is closed today.' : nifty.ready ? 'Everything is done for now.' : 'Loading'}</p>
+        </div>
+        <MarketCard name="NIFTY 50" delay={70} />
+        <MarketCard name="SENSEX" delay={140} />
+
+        {hasAdminAccess && <Payments rows={payments} onDone={() => void load()} />}
+        {hasAdminAccess && (
+          <section
+            aria-label="Members"
+            className="ze-card ze-rise grid grid-cols-2 lg:col-span-2 lg:grid-cols-4 lg:divide-x lg:divide-[#231F38]"
+            style={{ animationDelay: '280ms' }}
+          >
+            {stat('Members', clients.length)}
+            {stat('On a paid plan', paid.length)}
+            {stat('On free access', running.length - paid.length)}
+            {stat('Ending this week', ending.length, ending.length ? 'c-inv' : '')}
+          </section>
+        )}
+        <Message />
+
+        {hasAdminAccess && (
+          <>
+            <section className="ze-card ze-rise px-5 py-[18px]" style={{ animationDelay: '420ms' }}>
+              <h2 className="text-base font-bold">Plans ending soon</h2>
+              {!ending.length && <p className="mt-2 text-sm text-[#A9A4C4]">{members ? 'No plan ends in the next 7 days.' : 'Loading'}</p>}
+              {ending.slice(0, 6).map((m) => {
+                const left = m.subscription!.days_remaining
+                const when = left <= 0 ? 'Ends today' : left === 1 ? 'Ends in 1 day' : `Ends in ${left} days`
+                const link = whatsappLink(
+                  m.phone,
+                  `Hi ${m.full_name || ''}, your Zonal Edge plan ends on ${day(m.subscription!.current_period_end)}. To keep getting the daily levels, renew at ${window.location.origin}/app/subscription`
+                )
+                return (
+                  <div key={m.user_id} className="flex items-center justify-between gap-3 border-b border-[#1D1930] py-2.5 last:border-0">
+                    <div className="min-w-0">
+                      <strong className="block truncate text-sm">{m.full_name || m.email}</strong>
+                      <span className="text-[13px] text-[#8F89AE]">{when}</span>
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-[var(--text-primary)]">Super Admin Live Market Broadcaster</h3>
-                        <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 animate-pulse">
-                          Realtime Sync Active
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[var(--text-muted)]">
-                        Any changes made here immediately update all subscribers' dashboards across all browsers and tabs in real-time.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => navigate('/app')}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white hover:border-[var(--accent-indigo)] transition-all"
-                      title="Open Subscriber View to test live client experience"
-                    >
-                      <Eye size={13} className="text-indigo-400" />
-                      <span>Preview User View</span>
-                    </button>
-                    <button
-                      onClick={handleBroadcast}
-                      disabled={isBroadcasting}
-                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-indigo-500 to-purple-600 text-white hover:brightness-110 shadow-sm transition-all disabled:opacity-50"
-                    >
-                      {isBroadcasting ? <RefreshCw size={13} className="animate-spin" /> : <Zap size={13} />}
-                      <span>Broadcast Live to Users</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Broadcaster Form Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                  {/* Bias Selector */}
-                  <div>
-                    <label className="text-[11px] font-bold text-[var(--text-secondary)] mb-1.5 block uppercase tracking-wider">
-                      1. Overall Bias ({market})
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]">
-                      {(['bullish', 'bearish', 'neutral'] as const).map((b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          onClick={() => setEditBias(b)}
-                          className={`py-1.5 px-2 rounded text-xs font-bold capitalize transition-all ${
-                            editBias === b
-                              ? b === 'bullish'
-                                ? 'bg-emerald-500 text-white shadow-sm'
-                                : b === 'bearish'
-                                ? 'bg-rose-500 text-white shadow-sm'
-                                : 'bg-indigo-500 text-white shadow-sm'
-                              : 'text-[var(--text-muted)] hover:text-white'
-                          }`}
-                        >
-                          {b}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Invalidation Level */}
-                  <div>
-                    <label className="text-[11px] font-bold text-[var(--text-secondary)] mb-1.5 block uppercase tracking-wider">
-                      2. Trend Invalidation Below
-                    </label>
-                    <input
-                      type="text"
-                      value={editInvalidation}
-                      onChange={(e) => setEditInvalidation(e.target.value)}
-                      placeholder="e.g. 24080"
-                      className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)]"
-                    />
-                  </div>
-
-                  {/* Support Zone */}
-                  <div>
-                    <label className="text-[11px] font-bold text-[var(--text-secondary)] mb-1.5 block uppercase tracking-wider">
-                      3. Support Zone (Low - High)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={editSupportFrom}
-                        onChange={(e) => setEditSupportFrom(e.target.value)}
-                        placeholder="From"
-                        className="w-1/2 px-2.5 py-2 text-xs font-mono rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)]"
-                      />
-                      <span className="text-xs text-[var(--text-muted)]">-</span>
-                      <input
-                        type="text"
-                        value={editSupportTo}
-                        onChange={(e) => setEditSupportTo(e.target.value)}
-                        placeholder="To"
-                        className="w-1/2 px-2.5 py-2 text-xs font-mono rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Resistance Zone */}
-                  <div>
-                    <label className="text-[11px] font-bold text-[var(--text-secondary)] mb-1.5 block uppercase tracking-wider">
-                      4. Resistance Zone (Low - High)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={editResFrom}
-                        onChange={(e) => setEditResFrom(e.target.value)}
-                        placeholder="From"
-                        className="w-1/2 px-2.5 py-2 text-xs font-mono rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)]"
-                      />
-                      <span className="text-xs text-[var(--text-muted)]">-</span>
-                      <input
-                        type="text"
-                        value={editResTo}
-                        onChange={(e) => setEditResTo(e.target.value)}
-                        placeholder="To"
-                        className="w-1/2 px-2.5 py-2 text-xs font-mono rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bias Statement / Headline */}
-                <div>
-                  <label className="text-[11px] font-bold text-[var(--text-secondary)] mb-1.5 block uppercase tracking-wider">
-                    5. Real-Time Bias Statement & Market Commentary (Visible to Users)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={editSummary}
-                    onChange={(e) => setEditSummary(e.target.value)}
-                    placeholder="Enter market commentary, breakout conditions, and trade rationale..."
-                    className="w-full px-3 py-2 text-xs rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)] leading-relaxed"
-                  />
-                </div>
-
-                {/* Urgent Flash Alert Row */}
-                <div className="pt-3 border-t border-[var(--border-subtle)]/70 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs text-amber-400 font-semibold">
-                    <Megaphone size={14} />
-                    <span>Urgent Flash Banner:</span>
-                    {currentAlert ? (
-                      <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/30 text-[10px] font-bold">
-                        ACTIVE: "{currentAlert.title}"
-                      </span>
+                    {link ? (
+                      <a href={link} target="_blank" rel="noopener noreferrer" className="ze-btn ze-sec">
+                        Remind
+                      </a>
                     ) : (
-                      <span className="text-[11px] text-[var(--text-muted)]">None currently active</span>
+                      <span className="text-xs text-[#8F89AE]">No phone number</span>
                     )}
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={alertTitle}
-                      onChange={(e) => setAlertTitle(e.target.value)}
-                      placeholder="Alert title (e.g. NIFTY Breakout)"
-                      className="px-2.5 py-1.5 text-xs rounded bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)] w-40"
-                    />
-                    <input
-                      type="text"
-                      value={alertMsg}
-                      onChange={(e) => setAlertMsg(e.target.value)}
-                      placeholder="Message (e.g. Crossed 24,200. Targets active.)"
-                      className="px-2.5 py-1.5 text-xs rounded bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-indigo)] w-56"
-                    />
-                    <button
-                      type="button"
-                      onClick={handlePostAlert}
-                      className="px-3 py-1.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all"
-                    >
-                      Push Flash Banner
-                    </button>
-                    {currentAlert && (
-                      <button
-                        type="button"
-                        onClick={handleClearAlert}
-                        className="px-2 py-1.5 rounded text-xs font-medium text-[var(--text-muted)] hover:text-white transition-all"
-                      >
-                        Clear
-                      </button>
+                )
+              })}
+            </section>
+            <section className="ze-card ze-rise px-5 py-[18px]" style={{ animationDelay: '490ms' }}>
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold">Coupon codes</h2>
+                <Link to="/subscriptions?tab=coupons" className="-my-2.5 inline-flex min-h-[44px] items-center text-sm font-bold text-[#A996FF] hover:text-[#C9BDFF]">
+                  Open
+                </Link>
+              </div>
+              {!coupons.some((c) => c.active) && <p className="mt-2 text-sm text-[#A9A4C4]">No active codes.</p>}
+              {coupons
+                .filter((c) => c.active)
+                .slice(0, 4)
+                .map((c) => (
+                  <div key={c.id} className="border-b border-[#1D1930] py-2.5 last:border-0">
+                    <div className="flex justify-between text-sm">
+                      <strong>{c.code}</strong>
+                      <span className="text-[13px] text-[#A9A4C4]">{c.max_uses ? `${c.used} of ${c.max_uses} used` : `${c.used} used`}</span>
+                    </div>
+                    <span className="text-[13px] text-[#8F89AE]">{couponGives(c)}</span>
+                    {c.max_uses && (
+                      <div className="mt-2 h-1 rounded-full bg-[#231F38]">
+                        <div className="ze-gl h-1 rounded-full bg-[#7C5CFF]" style={{ width: `${Math.min(100, (c.used / c.max_uses) * 100)}%` }} />
+                      </div>
                     )}
                   </div>
-                </div>
-              </div>
-
-              {/* Live Alice Blue chart (admin sees the same live view users get) */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-[var(--text-primary)]">Live Chart ({market})</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-semibold border border-emerald-500/20">
-                    Alice Blue · Real-time
-                  </span>
-                  <Link to="/create" className="ml-auto text-[11px] font-semibold text-[var(--accent-indigo)] hover:underline">
-                    Draw zones & publish →
-                  </Link>
-                </div>
-                <LiveChart
-                  symbol={market}
-                  height={620}
-                  defaultTimeframe={liveData.chartTimeframe || '15m'}
-                  defaultRange={liveData.chartRange || '1W'}
-                  bullishZone={liveData.bullishZone || liveData.supportZone}
-                  bullishZones={
-                    liveData.bullishZones && liveData.bullishZones.length > 0
-                      ? liveData.bullishZones
-                      : [liveData.bullishZone || liveData.supportZone, liveData.bullishZone2, liveData.bullishZone3].filter(Boolean) as any
-                  }
-                  bearishZone={liveData.bearishZone || liveData.resistanceZone}
-                  bearishZones={
-                    liveData.bearishZones && liveData.bearishZones.length > 0
-                      ? liveData.bearishZones
-                      : [liveData.bearishZone || liveData.resistanceZone, liveData.bearishZone2, liveData.bearishZone3].filter(Boolean) as any
-                  }
-                  liquidityZone={liveData.liquidityZone}
-                  invalidationLevel={liveData.invalidationLevel}
-                  drawings={liveData.drawings || []}
-                />
-              </div>
-
-              {/* Analysis + Status */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {/* Today's Live Broadcasted Analysis */}
-                <div
-                  className="rounded-lg border p-4"
-                  style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-2">
-                      <FileText size={16} style={{ color: 'var(--accent-indigo)' }} />
-                      <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        Today's Analysis ({market})
-                      </h3>
-                    </div>
-                    <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                      Updated {new Date(liveData.lastUpdated).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} by {liveData.updatedBy || 'Super Admin'}
-                    </span>
-                  </div>
-                  <div className="space-y-3">
-                    <div>
-                      <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--text-muted)' }}>Live Bias</span>
-                      <p
-                        className={`text-sm font-bold capitalize ${
-                          liveData.bias === 'bullish'
-                            ? 'text-emerald-400'
-                            : liveData.bias === 'bearish'
-                            ? 'text-rose-400'
-                            : 'text-indigo-400'
-                        }`}
-                      >
-                        {liveData.bias} (Invalidation: {liveData.invalidationLevel})
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--text-muted)' }}>Market Expectation / Commentary</span>
-                      <p className="text-xs leading-relaxed mt-1" style={{ color: 'var(--text-secondary)' }}>
-                        {liveData.summary || 'Expect standard consolidation within defined range.'}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase font-bold" style={{ color: 'var(--text-muted)' }}>Key Levels to Watch</span>
-                      <ul className="mt-1 space-y-1">
-                        {(() => {
-                          const bZones = (liveData.bullishZones && liveData.bullishZones.length > 0
-                            ? liveData.bullishZones
-                            : [liveData.bullishZone || liveData.supportZone, liveData.bullishZone2, liveData.bullishZone3]
-                          ).filter((z) => z && z.from > 0 && z.to > 0)
-                          const beZones = (liveData.bearishZones && liveData.bearishZones.length > 0
-                            ? liveData.bearishZones
-                            : [liveData.bearishZone || liveData.resistanceZone, liveData.bearishZone2, liveData.bearishZone3]
-                          ).filter((z) => z && z.from > 0 && z.to > 0)
-
-                          return (
-                            <>
-                              {bZones.map((z, idx) => (
-                                <li key={`b_${idx}`} className="text-xs flex items-center justify-between" style={{ color: 'var(--text-secondary)' }}>
-                                  <span>{bZones.length > 1 ? `Support / Bullish Zone ${idx + 1}:` : 'Support / Bullish Zone:'}</span>
-                                  <span className="font-mono font-bold text-emerald-400">{z.from} – {z.to}</span>
-                                </li>
-                              ))}
-                              {beZones.map((z, idx) => (
-                                <li key={`be_${idx}`} className="text-xs flex items-center justify-between" style={{ color: 'var(--text-secondary)' }}>
-                                  <span>{beZones.length > 1 ? `Resistance / Bearish Zone ${idx + 1}:` : 'Resistance / Bearish Zone:'}</span>
-                                  <span className="font-mono font-bold text-rose-400">{z.from} – {z.to}</span>
-                                </li>
-                              ))}
-                            </>
-                          )
-                        })()}
-                      </ul>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Analysis Status */}
-                <div className="space-y-4">
-                  <div
-                    className="rounded-lg border p-4"
-                    style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-subtle)' }}
-                  >
-                    <h4 className="text-xs font-semibold mb-3" style={{ color: 'var(--text-muted)' }}>Broadcasting Status</h4>
-                    <div className="flex items-center gap-2 mb-2">
-                      <CheckCircle2 size={16} style={{ color: 'var(--success)' }} />
-                      <span className="text-sm font-medium" style={{ color: 'var(--success)' }}>
-                        Live Synchronized across All Tabs
-                      </span>
-                    </div>
-                    <p className="text-[10px] mb-3" style={{ color: 'var(--text-muted)' }}>
-                      Subscribers currently viewing the client portal receive immediate updates via high-speed broadcast channel.
-                    </p>
-                    <button
-                      onClick={() => navigate('/app')}
-                      className="w-full py-2 rounded-md text-xs font-bold transition-all duration-200 hover:brightness-110 flex items-center justify-center gap-1.5"
-                      style={{ backgroundColor: 'var(--accent-indigo)', color: '#fff' }}
-                    >
-                      <Eye size={13} />
-                      <span>View Live Client Screen</span>
-                    </button>
-                  </div>
-
-                  {/* Previous Day */}
-                  <div
-                    className="rounded-lg border p-4"
-                    style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-subtle)' }}
-                  >
-                    <h4 className="text-xs font-semibold mb-2" style={{ color: 'var(--text-primary)' }}>Previous Day Performance</h4>
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>28 Apr 2025</span>
-                      <span className="text-xs font-mono font-bold" style={{ color: 'var(--text-primary)' }}>24,180.80</span>
-                    </div>
-                    <p className="text-[10px] mb-2" style={{ color: 'var(--success)' }}>+192.20 (0.80%)</p>
-                    <div className="flex items-center justify-between text-[10px] mb-2">
-                      <span style={{ color: 'var(--text-muted)' }}>Bullish Zone 24,020 – 24,120</span>
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] mb-3">
-                      <span style={{ color: 'var(--text-muted)' }}>Bearish Zone 24,280 – 24,380</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold" style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)' }}>SUCCESS</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Indian Market Live Pulse Section */}
-              <div className="space-y-3 pt-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-[var(--text-primary)]">Indian Markets Live Watchlist</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-semibold border border-emerald-500/20">
-                    Alice Blue
-                  </span>
-                </div>
-                <QuotesBoard title="Indices & Heavyweights" symbols={['NIFTY 50', 'BANKNIFTY', 'FINNIFTY', 'SENSEX', 'INDIA VIX', 'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'TCS', 'INFY']} />
-              </div>
-            </div>
-          )}
-
-          {/* INDIAN MARKET HUB TAB */}
-          {activeSubTab === 'indian-markets' && (
-            <div className="space-y-5">
-              <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
-                <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                  <span>Indian Markets · Live</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-bold border border-emerald-500/30">NSE & BSE</span>
-                </h3>
-                <p className="text-xs text-[var(--text-muted)] mt-0.5">Live quotes streamed from Alice Blue.</p>
-              </div>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <QuotesBoard title="Indices" symbols={['NIFTY 50', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX', 'INDIA VIX']} />
-                <QuotesBoard title="Top Stocks" symbols={['RELIANCE', 'HDFCBANK', 'ICICIBANK', 'TCS', 'INFY', 'SBIN', 'ITC', 'LT', 'AXISBANK', 'BHARTIARTL']} />
-              </div>
-            </div>
-          )}
-
-          {/* 2. TOTAL USERS VIEW */}
-          {activeSubTab === 'total-users' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Total Users</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Overview of registered accounts on the portal.</p>
-              </div>
-              <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Users registered</span>
-                  <h4 className="text-2xl font-mono font-bold text-[var(--text-primary)] mt-1">{stats.totalUsers.toLocaleString()}</h4>
-                  <span className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1 mt-1">
-                    <TrendingUp size={12} /> Live Count
-                  </span>
-                </div>
-                <div className="h-12 w-28 flex items-end gap-1">
-                  {[30, 45, 35, 60, 55, 75, 90].map((h, i) => (
-                    <div key={i} className="flex-1 rounded-sm bg-[var(--accent-indigo)]/40 hover:bg-[var(--accent-indigo)] transition-all duration-200" style={{ height: `${h}%` }} />
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 3. ACTIVE USERS TODAY VIEW */}
-          {activeSubTab === 'active-users' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Active Users Today</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Real-time user sessions active on the portal.</p>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]">
-                  <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Active Sessions</span>
-                  <h4 className="text-2xl font-mono font-bold text-emerald-400 mt-1">1,284</h4>
-                  <p className="text-[9px] text-[var(--text-muted)] mt-2">Peak active hour: 09:30 AM (IST)</p>
-                </div>
-                <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]">
-                  <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Top Active Markets</span>
-                  <div className="mt-2 space-y-1.5 text-xs text-[var(--text-secondary)]">
-                    <div className="flex justify-between"><span>NIFTY 50 index page</span><span className="font-bold">642 users</span></div>
-                    <div className="flex justify-between"><span>SENSEX index page</span><span className="font-bold">410 users</span></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 4. PREMIUM MEMBERS VIEW */}
-          {activeSubTab === 'premium-members' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Premium Members</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Subscribers with active Pro or VIP tier licenses.</p>
-              </div>
-              <div className="grid grid-cols-3 gap-4">
-                <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-center">
-                  <span className="text-[9px] uppercase font-bold text-[var(--text-muted)]">Pro Members</span>
-                  <h4 className="text-xl font-mono font-bold text-[var(--accent-indigo)] mt-1">{stats.proUsers.toLocaleString()}</h4>
-                </div>
-                <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-center">
-                  <span className="text-[9px] uppercase font-bold text-[var(--text-muted)]">VIP Members</span>
-                  <h4 className="text-xl font-mono font-bold text-purple-400 mt-1">0</h4>
-                </div>
-                <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-center">
-                  <span className="text-[9px] uppercase font-bold text-[var(--text-muted)]">Total Premium</span>
-                  <h4 className="text-xl font-mono font-bold text-emerald-400 mt-1">{stats.proUsers.toLocaleString()}</h4>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 5. FREE MEMBERS VIEW */}
-          {activeSubTab === 'free-members' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Free Members</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Users on the basic outlook tier.</p>
-              </div>
-              <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]">
-                <div className="flex justify-between items-center">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Free outlook accounts</span>
-                    <h4 className="text-2xl font-mono font-bold text-[var(--text-primary)] mt-1">13,403</h4>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Conversion rate</span>
-                    <h4 className="text-lg font-mono font-bold text-[var(--accent-indigo)] mt-1">6.28%</h4>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 6. NEW REGISTRATIONS VIEW */}
-          {activeSubTab === 'new-registrations' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">New Registrations</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Latest account creations on the platform.</p>
-              </div>
-              <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                <table className="w-full text-left text-xs bg-[var(--bg-tertiary)]">
-                  <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
-                      <th className="p-3">User</th>
-                      <th className="p-3">Email</th>
-                      <th className="p-3">Tier</th>
-                      <th className="p-3">Date</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recentUsers.slice(0, 5).map(user => (
-                      <tr key={user.id} className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                        <td className="p-3 font-semibold text-[var(--text-primary)]">{user.full_name || 'User'}</td>
-                        <td className="p-3 font-mono">{user.email}</td>
-                        <td className="p-3">
-                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
-                            user.role === 'super_admin' ? 'bg-purple-500/10 text-purple-400' :
-                            user.role === 'admin' ? 'bg-indigo-500/10 text-indigo-400' : 'bg-slate-500/10 text-slate-400'
-                          }`}>
-                            {user.role}
-                          </span>
-                        </td>
-                        <td className="p-3 font-mono">{new Date(user.created_at).toLocaleDateString()}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* 7. MONTHLY REVENUE VIEW */}
-          {activeSubTab === 'monthly-revenue' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Monthly Revenue</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Monthly Recurring Revenue (MRR) statement.</p>
-              </div>
-              <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Active MRR</span>
-                  <h4 className="text-3xl font-mono font-bold text-emerald-400 mt-1">$24,150</h4>
-                  <span className="text-[10px] text-[var(--text-muted)] mt-2 block">ARR: $289,800</span>
-                </div>
-                <div className="space-y-2 text-xs text-[var(--text-secondary)] border-l border-[var(--border-subtle)] pl-4">
-                  <div className="flex justify-between"><span>Pro billing revenue</span><span className="font-mono font-bold">$14,720</span></div>
-                  <div className="flex justify-between"><span>VIP billing revenue</span><span className="font-mono font-bold">$9,430</span></div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 8. WEBSITE VISITORS VIEW */}
-          {activeSubTab === 'website-visitors' && (
-            <div className="rounded-xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-              <div className="pb-4 border-b border-[var(--border-subtle)]">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Website Visitors</h3>
-                <p className="text-[10px] text-[var(--text-muted)] mt-0.5">Analytics of traffic pageviews.</p>
-              </div>
-              <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] space-y-4">
-                <div className="flex justify-between items-center">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-[var(--text-muted)]">Monthly pageviews</span>
-                    <h4 className="text-2xl font-mono font-bold text-[var(--text-primary)] mt-1">48,200</h4>
-                  </div>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 text-[10px] font-semibold">+8.5% MoM</span>
-                </div>
-                <div className="space-y-2">
-                  <span className="text-[9px] uppercase font-bold text-[var(--text-muted)]">Traffic sources</span>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-[var(--text-secondary)]"><span>Direct</span><span>45%</span></div>
-                    <div className="h-1.5 rounded-full bg-[var(--bg-secondary)] overflow-hidden"><div className="h-full bg-[var(--accent-indigo)]" style={{ width: '45%' }} /></div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-[var(--text-secondary)]"><span>Search Engines</span><span>30%</span></div>
-                    <div className="h-1.5 rounded-full bg-[var(--bg-secondary)] overflow-hidden"><div className="h-full bg-indigo-400" style={{ width: '30%' }} /></div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-xs text-[var(--text-secondary)]"><span>Telegram Channel</span><span>25%</span></div>
-                    <div className="h-1.5 rounded-full bg-[var(--bg-secondary)] overflow-hidden"><div className="h-full bg-sky-400" style={{ width: '25%' }} /></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </motion.div>
-      </AnimatePresence>
-    </motion.div>
+                ))}
+            </section>
+          </>
+        )}
+      </div>
+    </PageBody>
   )
 }

@@ -2,16 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { MANUAL_PAYMENT } from '@/services/subscriptionService'
-import { motion } from 'framer-motion'
-import {
-  Mail,
-  ArrowLeft,
-  Loader2,
-  CheckCircle2,
-  AlertTriangle,
-  RefreshCw,
-  MessageCircle,
-} from 'lucide-react'
+import AuthShell from '@/components/layout/AuthShell'
+import { Loader2, MailCheck, MessageCircle } from 'lucide-react'
 
 function getResetRedirectUrl(): string {
   const configured = (import.meta.env.VITE_SITE_URL as string | undefined)?.trim()
@@ -80,133 +72,51 @@ export default function ForgotPassword() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)] p-4">
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.25 }}
-        className="w-full max-w-md p-7 sm:p-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] shadow-2xl"
-      >
-        <Link
-          to="/login"
-          className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-white mb-6 transition-colors"
-        >
-          <ArrowLeft size={14} /> Back to Sign In
-        </Link>
-
-        {submitted ? (
-          <div className="text-center py-2">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 size={28} />
-            </div>
-            <h2 className="text-xl font-bold text-[var(--text-primary)] mb-2">Check Your Email</h2>
-            <p className="text-xs text-[var(--text-secondary)] mb-5 leading-relaxed">
-              If an approved account exists for{' '}
-              <strong className="text-white font-mono">{email.trim().toLowerCase()}</strong>, we&apos;ve
-              sent a password reset link. Check your inbox (and spam folder) and open the link to set a new password.
-            </p>
-
-            {error && (
-              <div className="mb-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs text-left flex items-start gap-2">
-                <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-400" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                disabled={loading || cooldown > 0}
-                onClick={() => void sendResetLink(email)}
-                className="w-full py-2.5 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold hover:border-[var(--accent-indigo)] transition-all flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-                {cooldown > 0 ? `Resend available in ${cooldown}s` : 'Resend Reset Link'}
-              </button>
-
-              <Link
-                to="/login"
-                className="inline-block w-full py-2.5 rounded-lg bg-[var(--accent-indigo)] text-white text-sm font-semibold hover:brightness-110 transition-all text-center"
-              >
-                Return to Sign In
-              </Link>
-            </div>
+    <AuthShell
+      title={submitted ? 'Check your email' : 'Reset your password'}
+      about={submitted ? undefined : 'Enter your account email. We send you a link to choose a new password.'}
+      footer={
+        <>
+          <Link to="/login" className="inline-flex min-h-[44px] items-center hover:text-white">
+            Back to sign in
+          </Link>
+          <a href={MANUAL_PAYMENT.whatsappUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center gap-1.5 hover:text-white">
+            <MessageCircle size={15} /> Get help on WhatsApp
+          </a>
+        </>
+      }
+    >
+      {submitted && (
+        <p className="mb-4 flex items-start gap-3 text-sm leading-relaxed text-[#C6C1DD]">
+          <MailCheck size={24} className="flex-none c-bull" />
+          <span>
+            If <strong className="text-white">{email.trim().toLowerCase()}</strong> has an account, a reset link is on its way. Check the spam folder too.
+          </span>
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="ze-rise mb-4 rounded-[10px] bg-[#351726] px-3.5 py-3 text-sm text-[#FFC2CC]">
+          {error}
+        </p>
+      )}
+      {submitted ? (
+        <button type="button" disabled={loading || cooldown > 0} onClick={() => void sendResetLink(email)} className="ze-btn ze-sec w-full">
+          {cooldown > 0 ? `Send again in ${cooldown} seconds` : 'Send the link again'}
+        </button>
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="forgot-email" className="mb-1.5 block text-[13px] font-semibold text-[#C6C1DD]">
+              Email address
+            </label>
+            <input id="forgot-email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="ze-in" />
           </div>
-        ) : (
-          <>
-            <div className="text-center mb-6">
-              <Link to="/" className="inline-flex items-center gap-2.5 mb-3">
-                <img
-                  src="/images/ZonalEdge.jpeg"
-                  alt="Zonal Edge"
-                  className="w-8 h-8 rounded-lg object-cover ring-1 ring-white/10"
-                />
-                <span className="text-base font-bold text-white">Zonal Edge</span>
-              </Link>
-              <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">
-                Reset Password
-              </h1>
-              <p className="text-xs text-[var(--text-muted)] mt-1.5">
-                Enter your registered email address to receive a password reset link, or request a quick reset from the admin.
-              </p>
-            </div>
-
-            {error && (
-              <div className="mb-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs space-y-2">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-400" />
-                  <span className="leading-relaxed">{error}</span>
-                </div>
-                <a
-                  href={MANUAL_PAYMENT.whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400 hover:underline pl-6"
-                >
-                  <MessageCircle size={13} />
-                  Ask Admin on WhatsApp to Reset Password
-                </a>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="forgot-email"
-                  className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5"
-                >
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
-                    size={15}
-                  />
-                  <input
-                    id="forgot-email"
-                    type="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] text-[var(--text-primary)] text-sm focus:outline-none focus:border-[var(--accent-indigo)] focus:ring-1 focus:ring-[var(--accent-indigo)]/40 transition-all"
-                    placeholder="you@example.com"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-2.5 rounded-lg bg-[var(--accent-indigo)] text-white text-sm font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2 mt-4 disabled:opacity-60 shadow-lg shadow-indigo-500/15"
-              >
-                {loading ? <Loader2 className="animate-spin" size={16} /> : null}
-                {loading ? 'Sending link...' : 'Send Password Reset Link'}
-              </button>
-            </form>
-          </>
-        )}
-      </motion.div>
-    </div>
+          <button type="submit" disabled={loading} className="ze-btn ze-pri !min-h-[48px] w-full">
+            {loading && <Loader2 className="animate-spin" size={17} />}
+            {loading ? 'Sending' : 'Send reset link'}
+          </button>
+        </form>
+      )}
+    </AuthShell>
   )
 }

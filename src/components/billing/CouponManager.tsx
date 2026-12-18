@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Copy, Link2, Loader2, Pencil, Plus, Shuffle, Trash2 } from 'lucide-react'
+import StackTable from '@/components/StackTable'
 import { toast } from 'sonner'
 import { errMsg } from '@/services/subscriptionService'
 import {
@@ -432,7 +433,7 @@ export default function CouponManager() {
         </p>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-          <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[820px]">
+          <StackTable className="w-full text-left text-xs bg-[var(--bg-tertiary)] md:min-w-[820px]">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                 <th className="p-3">Code</th>
@@ -543,7 +544,7 @@ export default function CouponManager() {
                 </tr>
               )}
             </tbody>
-          </table>
+          </StackTable>
         </div>
       )}
     </div>
