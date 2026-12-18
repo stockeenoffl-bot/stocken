@@ -479,7 +479,7 @@ async function fetchAllAliceQuotes() {
 
 async function getQuotes(list) {
   const now = Date.now()
-  const minInterval = isMarketOpen() ? 1200 : 8000
+  const minInterval = isMarketOpen() ? 850 : 8000
 
   // If cached quotes are fresh, return them instantly
   const needRefresh = now - lastQuoteFetchTime >= minInterval

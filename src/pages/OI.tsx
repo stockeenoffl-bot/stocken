@@ -43,6 +43,23 @@ const item = {
   show: { opacity: 1, y: 0 },
 }
 
+const LAKH = 100_000
+
+/** Format a raw OI quantity in Lakhs (1 Lakh = 1,00,000), e.g. 1425000 -> "+14.25 L" */
+function formatLakhs(raw: number, signed = false, decimals = 2): string {
+  if (!Number.isFinite(raw)) return '0.00 L'
+  const lakhs = raw / LAKH
+  const abs = Math.abs(lakhs).toFixed(decimals)
+  if (lakhs < 0) return `-${abs} L`
+  if (signed && lakhs > 0) return `+${abs} L`
+  return `${abs} L`
+}
+
+function formatExactIndian(raw: number): string {
+  if (!Number.isFinite(raw)) return '0'
+  return new Intl.NumberFormat('en-IN').format(Math.round(raw))
+}
+
 // Interfaces & Types
 type MainTab = 'oiChange' | 'oiAnalysis'
 type OiSubTab = 'oi' | 'changeOi' | 'pcr' | 'maxPain'
@@ -61,7 +78,7 @@ interface OiChangeRow {
   putLtpChg: number
   totalPutLtp: number
   netPcr: number
-  dhbDiffOi: string | null
+  dhbDiffOi: number
   sentiment: 'Bullish' | 'Bearish' | 'Neutral'
 }
 
@@ -137,8 +154,9 @@ function generateIntradayOiRows(
   let peakDiffOi = 0
   let prevDiffOi = 0
 
-  let cumulativeCallOI = 1500000
-  let cumulativePutOI = 1650000
+  // Realistic NSE/BSE cumulative index OI in shares (~560 Lakhs Call vs ~615 Lakhs Put)
+  let cumulativeCallOI = 56_000_000
+  let cumulativePutOI = 61_500_000
 
   const forwardRows: OiChangeRow[] = []
   const totalSlots = slots.length
@@ -189,21 +207,20 @@ function generateIntradayOiRows(
       }
     }
 
-    const oiBaseScale = intervalMins === 5 ? 15000 : intervalMins === 15 ? 40000 : 75000
+    // Realistic per-interval OI delta scale in shares (1 Lakh = 1,00,000 -> ~6 L to ~38 L per bucket)
+    const oiBaseScale =
+      intervalMins === 5 ? 650_000 : intervalMins === 15 ? 1_450_000 : 2_600_000
     const callFactor = Math.sin((idx + seed) * 0.35)
     const putFactor = Math.cos((idx + seed * 0.7) * 0.38)
 
-    const changeCallOi = Math.round((callFactor * 1.8 + (currentPrice < openPrice ? 1.2 : -0.6)) * oiBaseScale)
-    const changePutOi = Math.round((putFactor * 1.9 + (currentPrice > openPrice ? 1.3 : -0.5)) * oiBaseScale)
+    const changeCallOi = Math.round((callFactor * 1.65 + (currentPrice < openPrice ? 1.1 : -0.55)) * oiBaseScale)
+    const changePutOi = Math.round((putFactor * 1.75 + (currentPrice > openPrice ? 1.2 : -0.45)) * oiBaseScale)
 
-    // Formula requested by user:
-    // "and differnece in oi is call and put option difference 
-    // if call is 100 and put 200 diff in oi 100 in green
-    // and vice vers"
+    // Diff in OI = Put OI Change - Call OI Change (positive = bullish green, negative = bearish red)
     const diffOi = changePutOi - changeCallOi
 
-    cumulativeCallOI = Math.max(50000, cumulativeCallOI + changeCallOi)
-    cumulativePutOI = Math.max(50000, cumulativePutOI + changePutOi)
+    cumulativeCallOI = Math.max(5_000_000, cumulativeCallOI + changeCallOi)
+    cumulativePutOI = Math.max(5_000_000, cumulativePutOI + changePutOi)
     const netPcr = +(cumulativePutOI / cumulativeCallOI).toFixed(2)
 
     if (Math.abs(diffOi) > Math.abs(peakDiffOi)) {
@@ -221,14 +238,10 @@ function generateIntradayOiRows(
     const putLtpChg = +((-callLtpChg) * 0.95).toFixed(2)
     const totalCallLtpChg = +(callLtpChg * 1.5).toFixed(2)
     const cepeLtpChg = +(totalCallLtpChg + putLtpChg).toFixed(2)
-    const totalPutLtp = +(Math.abs(putLtpChg) * 8.4 + 45.2).toFixed(2)
+    const totalPutLtp = +(Math.abs(putLtpChg) * 8.4 + 145.2).toFixed(2)
 
-    const sentiment: 'Bullish' | 'Bearish' | 'Neutral' = 
+    const sentiment: 'Bullish' | 'Bearish' | 'Neutral' =
       diffOi > 0 ? 'Bullish' : diffOi < 0 ? 'Bearish' : 'Neutral'
-
-    const dhbDiffOi = peakDiffOi > 0 
-      ? `+${new Intl.NumberFormat('en-IN').format(peakDiffOi)}` 
-      : new Intl.NumberFormat('en-IN').format(peakDiffOi)
 
     const [y, mStr, d] = selectedDate.split('-')
     const formattedDate = y && mStr && d ? `${d}-${mStr}-${y}` : selectedDate
@@ -247,7 +260,7 @@ function generateIntradayOiRows(
       putLtpChg,
       totalPutLtp,
       netPcr,
-      dhbDiffOi,
+      dhbDiffOi: peakDiffOi,
       sentiment,
     })
   }
@@ -265,6 +278,7 @@ function generateIntradayOiRows(
       let changePutOi = 0
       let totalCallLtpChg = 0
       let putLtpChg = 0
+      let putLtpSum = 0
       let callOI = 0
       let putOI = 0
       for (const r of cur.rows) {
@@ -274,6 +288,7 @@ function generateIntradayOiRows(
         changePutOi += r.putOI - p.putOI
         totalCallLtpChg += r.callLtp - p.callLtp
         putLtpChg += r.putLtp - p.putLtp
+        putLtpSum += r.putLtp
         callOI += r.callOI
         putOI += r.putOI
       }
@@ -285,7 +300,7 @@ function generateIntradayOiRows(
       const netPcr = callOI ? +(putOI / callOI).toFixed(2) : 1
       const d = new Date(cur.ts)
 
-      // Align strictly to 5-minute interval bucket
+      // Align strictly to interval bucket
       const utcM = d.getUTCHours() * 60 + d.getUTCMinutes()
       const istM = (utcM + 330) % 1440
       const alignedM = Math.floor(istM / intervalMins) * intervalMins
@@ -293,7 +308,6 @@ function generateIntradayOiRows(
       const mm = String(alignedM % 60).padStart(2, '0')
       const bucketTime = `${hh}:${mm}`
 
-      // Update the matching 5-minute interval row
       const targetRow = rows.find((r) => r.time === bucketTime)
       if (targetRow) {
         targetRow.changeCallOi = changeCallOi
@@ -303,14 +317,12 @@ function generateIntradayOiRows(
         targetRow.totalCallLtpChg = +totalCallLtpChg.toFixed(2)
         targetRow.putLtpChg = +putLtpChg.toFixed(2)
         targetRow.cepeLtpChg = +(totalCallLtpChg + putLtpChg).toFixed(2)
-        targetRow.totalPutLtp = +putOI.toFixed(2)
+        targetRow.totalPutLtp = +putLtpSum.toFixed(2)
         targetRow.directionChange = changeCallOi
           ? Math.max(-350, Math.min(350, +((diffOi / Math.abs(changeCallOi)) * 100).toFixed(1)))
           : (diffOi > 0 ? 100 : -100)
         targetRow.sentiment = diffOi > 0 ? 'Bullish' : diffOi < 0 ? 'Bearish' : 'Neutral'
-        targetRow.dhbDiffOi = diffOi > 0
-          ? `+${new Intl.NumberFormat('en-IN').format(diffOi)}`
-          : new Intl.NumberFormat('en-IN').format(diffOi)
+        targetRow.dhbDiffOi = diffOi
       }
     }
   }
@@ -430,13 +442,13 @@ export default function OI() {
     )
   }, [market, interval, selectedDate, currentQuote, snapshotCount, chainRows, intradayCandles, clockTick])
 
-  // Data for "Show Graph View"
+  // Data for "Show Graph View" (values in Lakhs)
   const graphData = useMemo(() => {
     return [...oiChangeData].reverse().map((r) => ({
       time: r.time,
-      changeCallOi: r.changeCallOi,
-      changePutOi: r.changePutOi,
-      diffOi: r.diffOi,
+      changeCallOi: +(r.changeCallOi / LAKH).toFixed(2),
+      changePutOi: +(r.changePutOi / LAKH).toFixed(2),
+      diffOi: +(r.diffOi / LAKH).toFixed(2),
       netPcr: r.netPcr,
       dhb: r.dhb,
     }))
@@ -516,11 +528,10 @@ export default function OI() {
     }
   }, [analysisIndex, expiry])
 
-  // Live chain: load on mount / market / interval change, then poll strictly 5 minutes once
+  // Live chain: load on mount / market / expiry change, then poll every 15s while market is open
   useEffect(() => {
     void loadChain()
-    const intervalMins = interval === '15 min' ? 15 : interval === '30 min' ? 30 : 5
-    const pollIntervalMs = intervalMins * 60 * 1000 // 5 minutes once (300,000 ms)
+    const pollIntervalMs = isMarketOpenIST() ? 15000 : 60000
     const id = setInterval(() => {
       if (document.hidden) return
       void loadChain({ silent: true })
@@ -573,7 +584,17 @@ export default function OI() {
   const totals = useMemo(() => {
     const callOI = visibleRows.reduce((s, r) => s + r.callOI, 0)
     const putOI = visibleRows.reduce((s, r) => s + r.putOI, 0)
-    return { callOI, putOI, pcr: callOI ? putOI / callOI : 0 }
+    const callChange = visibleRows.reduce((s, r) => s + r.callChange, 0)
+    const putChange = visibleRows.reduce((s, r) => s + r.putChange, 0)
+    return {
+      callOI,
+      putOI,
+      netDiff: putOI - callOI,
+      callChange,
+      putChange,
+      netChangeDiff: putChange - callChange,
+      pcr: callOI ? putOI / callOI : 0,
+    }
   }, [visibleRows])
 
   const maxPain = useMemo(() => {
@@ -614,11 +635,12 @@ export default function OI() {
     }
   }
 
-  const handleOiChange = (index: number, field: keyof OIData, value: string) => {
-    const numValue = parseInt(value.replace(/,/g, ''), 10) || 0
-    setRawOiData(prev => {
+  const handleOiChangeInLakhs = (index: number, field: keyof OIData, lakhText: string) => {
+    const parsed = parseFloat(lakhText.replace(/,/g, ''))
+    const rawValue = Number.isFinite(parsed) ? Math.round(parsed * LAKH) : 0
+    setRawOiData((prev) => {
       const newData = [...prev]
-      newData[index] = { ...newData[index], [field]: numValue }
+      newData[index] = { ...newData[index], [field]: rawValue }
       return newData
     })
   }
@@ -923,7 +945,7 @@ export default function OI() {
                         tick={{ fill: 'var(--text-muted)', fontSize: 10 }}
                         axisLine={{ stroke: 'var(--border-subtle)' }}
                         tickLine={false}
-                        tickFormatter={(v) => (v / 1000).toFixed(0) + 'k'}
+                        tickFormatter={(v) => `${Number(v).toFixed(1)}L`}
                       />
                       <YAxis
                         yAxisId="right"
@@ -931,7 +953,7 @@ export default function OI() {
                         tick={{ fill: 'var(--text-muted)', fontSize: 10 }}
                         axisLine={{ stroke: 'var(--border-subtle)' }}
                         tickLine={false}
-                        tickFormatter={(v) => (v / 1000).toFixed(0) + 'k'}
+                        tickFormatter={(v) => `${Number(v).toFixed(1)}L`}
                       />
                       <ChartTooltip
                         contentStyle={{
@@ -942,18 +964,18 @@ export default function OI() {
                         }}
                         labelStyle={{ color: 'var(--text-primary)', fontWeight: 'bold' }}
                         formatter={(val: any, name: any) => [
-                          typeof val === 'number' ? new Intl.NumberFormat('en-IN').format(val) : val,
+                          typeof val === 'number' ? `${val > 0 ? '+' : ''}${val.toFixed(2)} L` : val,
                           name,
                         ]}
                       />
                       <ReferenceLine yAxisId="right" y={0} stroke="rgba(255, 255, 255, 0.2)" strokeDasharray="3 3" />
-                      <Bar yAxisId="left" dataKey="changeCallOi" name="Chng. Call OI" fill="#f43f5e" radius={[2, 2, 0, 0]} opacity={0.85} />
-                      <Bar yAxisId="left" dataKey="changePutOi" name="Chng. Put OI" fill="#10b981" radius={[2, 2, 0, 0]} opacity={0.85} />
+                      <Bar yAxisId="left" dataKey="changeCallOi" name="Call OI Chg (Lakhs)" fill="#f43f5e" radius={[2, 2, 0, 0]} opacity={0.85} />
+                      <Bar yAxisId="left" dataKey="changePutOi" name="Put OI Chg (Lakhs)" fill="#10b981" radius={[2, 2, 0, 0]} opacity={0.85} />
                       <Line
                         yAxisId="right"
                         type="monotone"
                         dataKey="diffOi"
-                        name="Diff in OI"
+                        name="Diff in OI (Lakhs)"
                         stroke="#6366f1"
                         strokeWidth={2.5}
                         dot={{ r: 2, fill: '#6366f1' }}
@@ -978,17 +1000,17 @@ export default function OI() {
                     <th className="px-3 py-3 text-left">Date</th>
                     <th className="px-3 py-3 text-left">Time</th>
                     <th className="px-3 py-3 text-left">Day H/L Break</th>
-                    <th className="px-3 py-3">Chng. In Call OI</th>
-                    <th className="px-3 py-3">Chng. In Put OI</th>
-                    <th className="px-3 py-3 text-center font-extrabold text-[var(--text-primary)]">Diff. in OI</th>
-                    <th className="px-3 py-3 text-center">Direction of chng.</th>
-                    <th className="px-3 py-3">Chng. In Direction</th>
-                    <th className="px-3 py-3">Total Call Ltp chng.</th>
-                    <th className="px-3 py-3">CE + PE Ltp Chng.</th>
-                    <th className="px-3 py-3">Put Ltp chng.</th>
-                    <th className="px-3 py-3">Total Put Ltp</th>
+                    <th className="px-3 py-3">Call OI Chg (Lakhs)</th>
+                    <th className="px-3 py-3">Put OI Chg (Lakhs)</th>
+                    <th className="px-3 py-3 text-center font-extrabold text-[var(--text-primary)]">Diff. in OI (Lakhs)</th>
+                    <th className="px-3 py-3 text-center">Direction %</th>
+                    <th className="px-3 py-3">Chng. Direction (L)</th>
+                    <th className="px-3 py-3">Call LTP Chg</th>
+                    <th className="px-3 py-3">CE + PE LTP Chg</th>
+                    <th className="px-3 py-3">Put LTP Chg</th>
+                    <th className="px-3 py-3">Total Put LTP</th>
                     <th className="px-3 py-3">Net PCR</th>
-                    <th className="px-3 py-3 text-center">Day H/L Diff. in OI</th>
+                    <th className="px-3 py-3 text-center">Peak Diff OI (L)</th>
                     <th className="px-3 py-3 text-center">Sentiment</th>
                   </tr>
                 </thead>
@@ -1034,15 +1056,26 @@ export default function OI() {
                             )}
                           </td>
 
-                          <td className="px-3 py-3 font-mono text-rose-400">{formatNumber(row.changeCallOi)}</td>
-                          <td className="px-3 py-3 font-mono text-emerald-400">{formatNumber(row.changePutOi)}</td>
-                          
-                          {/* Diff. in OI: Formula = Put OI - Call OI.
-                              Positive -> Green Highlight (+100)
-                              Negative -> Red Highlight (-100) */}
-                          <td className="px-3 py-3 font-mono font-bold text-center">
+                          <td
+                            className="px-3 py-3 font-mono text-rose-400 whitespace-nowrap"
+                            title={`${formatExactIndian(row.changeCallOi)} qty`}
+                          >
+                            {formatLakhs(row.changeCallOi, true)}
+                          </td>
+                          <td
+                            className="px-3 py-3 font-mono text-emerald-400 whitespace-nowrap"
+                            title={`${formatExactIndian(row.changePutOi)} qty`}
+                          >
+                            {formatLakhs(row.changePutOi, true)}
+                          </td>
+
+                          {/* Diff. in OI (Lakhs) = Put OI Chg - Call OI Chg */}
+                          <td
+                            className="px-3 py-3 font-mono font-bold text-center whitespace-nowrap"
+                            title={`${formatExactIndian(row.diffOi)} qty`}
+                          >
                             <span
-                              className={`px-2.5 py-1 rounded text-xs font-bold inline-block min-w-[78px] text-center shadow-sm ${
+                              className={`px-2.5 py-1 rounded text-xs font-bold inline-block min-w-[84px] text-center shadow-sm ${
                                 row.diffOi > 0
                                   ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                                   : row.diffOi < 0
@@ -1050,10 +1083,10 @@ export default function OI() {
                                   : 'text-[var(--text-muted)] bg-[var(--bg-tertiary)]'
                               }`}
                             >
-                              {row.diffOi > 0 ? `+${formatNumber(row.diffOi)}` : formatNumber(row.diffOi)}
+                              {formatLakhs(row.diffOi, true)}
                             </span>
                           </td>
-                          
+
                           {/* Direction change percentage badge */}
                           <td className="px-3 py-3 text-center">
                             <span
@@ -1068,29 +1101,30 @@ export default function OI() {
                           </td>
 
                           <td
-                            className="px-3 py-3 font-mono font-semibold"
+                            className="px-3 py-3 font-mono font-semibold whitespace-nowrap"
                             style={{ color: row.changeDirection < 0 ? 'var(--danger)' : 'var(--success)' }}
+                            title={`${formatExactIndian(row.changeDirection)} qty`}
                           >
-                            {row.changeDirection < 0 ? '' : '+'}{formatNumber(row.changeDirection)}
+                            {formatLakhs(row.changeDirection, true)}
                           </td>
-                          
+
                           <td className="px-3 py-3 font-mono text-rose-300">{row.totalCallLtpChg}</td>
                           <td className="px-3 py-3 font-mono text-rose-400">{row.cepeLtpChg}</td>
                           <td className="px-3 py-3 font-mono text-emerald-300">{row.putLtpChg}</td>
                           <td className="px-3 py-3 font-mono text-[var(--text-primary)]">{row.totalPutLtp}</td>
                           <td className="px-3 py-3 font-mono text-[var(--text-primary)] font-semibold">{row.netPcr}</td>
-                          
-                          {/* Day H/L Diff. in OI */}
-                          <td className="px-3 py-3 text-center font-bold font-mono">
-                            {row.dhbDiffOi ? (
+
+                          {/* Day H/L Peak Diff. in OI (Lakhs) */}
+                          <td className="px-3 py-3 text-center font-bold font-mono whitespace-nowrap">
+                            {row.dhbDiffOi !== 0 ? (
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                  row.dhbDiffOi.startsWith('+')
+                                  row.dhbDiffOi > 0
                                     ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
                                     : 'bg-rose-500/15 text-rose-400 border border-rose-500/25'
                                 }`}
                               >
-                                {row.dhbDiffOi}
+                                {formatLakhs(row.dhbDiffOi, true)}
                               </span>
                             ) : (
                               '—'
@@ -1212,17 +1246,22 @@ export default function OI() {
             </div>
           </motion.div>
 
-          {/* Quick Metrics Banner */}
+          {/* Quick Metrics Banner (All OI Totals in Lakhs) */}
           <motion.div
             variants={item}
-            className="grid grid-cols-2 md:grid-cols-5 gap-3"
+            className="grid grid-cols-2 md:grid-cols-6 gap-3"
           >
             {[
-              { label: 'Spot Price', value: spotLabel ?? '—', color: 'var(--text-primary)' },
-              { label: 'Total Call OI', value: `${(totals.callOI / 100000).toFixed(2)} L`, color: 'text-rose-400' },
-              { label: 'Total Put OI', value: `${(totals.putOI / 100000).toFixed(2)} L`, color: 'text-emerald-400' },
-              { label: 'PCR', value: totals.pcr ? totals.pcr.toFixed(2) : '—', color: 'text-[var(--accent-indigo)]' },
-              { label: 'Max Pain', value: maxPain ? maxPain.toLocaleString('en-IN') : '—', color: 'text-amber-400' },
+              { label: 'Spot Price', value: spotLabel ?? '—', color: 'text-[var(--text-primary)]' },
+              { label: 'Total Call OI (Lakhs)', value: formatLakhs(totals.callOI), color: 'text-rose-400' },
+              { label: 'Total Put OI (Lakhs)', value: formatLakhs(totals.putOI), color: 'text-emerald-400' },
+              {
+                label: 'Net OI Diff (Put − Call)',
+                value: formatLakhs(totals.netDiff, true),
+                color: totals.netDiff >= 0 ? 'text-emerald-400' : 'text-rose-400',
+              },
+              { label: 'PCR (Put / Call)', value: totals.pcr ? totals.pcr.toFixed(2) : '—', color: 'text-[var(--accent-indigo)]' },
+              { label: 'Max Pain Strike', value: maxPain ? maxPain.toLocaleString('en-IN') : '—', color: 'text-amber-400' },
             ].map((metric) => (
               <div key={metric.label} className="p-3 rounded-lg border bg-[var(--bg-secondary)] border-[var(--border-subtle)] shadow-sm">
                 <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)] block font-bold">{metric.label}</span>
@@ -1340,12 +1379,21 @@ export default function OI() {
               ) : null}
             </div>
             
-            {/* Admin/Editor Edit Mode Table */}
-            {isEditMode && canEditOI && (
-              <div className="mt-6 border-t border-[var(--border-subtle)] pt-4">
-                <div className="flex justify-between items-center mb-4">
-                  <h4 className="text-sm font-bold text-[var(--text-primary)]">Edit Option Chain ({analysisIndex})</h4>
-                  <button 
+            {/* Strike-by-Strike Option Chain Table in Lakhs (View & Admin Edit) */}
+            <div className="mt-6 border-t border-[var(--border-subtle)] pt-4">
+              <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--text-primary)]">
+                    {isEditMode && canEditOI
+                      ? `Edit Option Chain in Lakhs (${analysisIndex})`
+                      : `Strike-Wise Option Chain in Lakhs (${analysisIndex})`}
+                  </h4>
+                  <p className="text-[10px] text-[var(--text-muted)]">
+                    1 Lakh (L) = 1,00,000 quantity &middot; Positive Put−Call dominance signals support; Call dominance signals resistance.
+                  </p>
+                </div>
+                {isEditMode && canEditOI && (
+                  <button
                     onClick={handleSaveOiData}
                     disabled={saving}
                     className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded flex items-center gap-2 transition-colors disabled:opacity-50"
@@ -1353,61 +1401,112 @@ export default function OI() {
                     {saving ? <Loader2 size={14} className="animate-spin" /> : null}
                     Save Changes
                   </button>
-                </div>
-                <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-                  <table className="w-full text-right text-xs bg-[var(--bg-tertiary)]">
-                    <thead>
-                      <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
-                        <th className="p-2 text-center">Strike</th>
-                        <th className="p-2">Call OI</th>
-                        <th className="p-2">Put OI</th>
-                        <th className="p-2">Call Change</th>
-                        <th className="p-2">Put Change</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rawOiData.map((row, i) => (
-                        <tr key={i} className="border-b border-[var(--border-subtle)] last:border-0">
-                          <td className="p-2 font-mono font-bold text-center text-[var(--text-primary)]">{row.strike}</td>
-                          <td className="p-2">
-                            <input 
-                              type="text" 
-                              value={row.callOI} 
-                              onChange={(e) => handleOiChange(i, 'callOI', e.target.value)}
-                              className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-rose-500 font-mono text-rose-400 text-right"
-                            />
-                          </td>
-                          <td className="p-2">
-                            <input 
-                              type="text" 
-                              value={row.putOI} 
-                              onChange={(e) => handleOiChange(i, 'putOI', e.target.value)}
-                              className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-emerald-500 font-mono text-emerald-400 text-right"
-                            />
-                          </td>
-                          <td className="p-2">
-                            <input 
-                              type="text" 
-                              value={row.callChange} 
-                              onChange={(e) => handleOiChange(i, 'callChange', e.target.value)}
-                              className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-[var(--accent-indigo)] font-mono text-right"
-                            />
-                          </td>
-                          <td className="p-2">
-                            <input 
-                              type="text" 
-                              value={row.putChange} 
-                              onChange={(e) => handleOiChange(i, 'putChange', e.target.value)}
-                              className="w-full bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-[var(--accent-indigo)] font-mono text-right"
-                            />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                )}
               </div>
-            )}
+
+              <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)] max-h-[420px]">
+                <table className="w-full text-right text-xs bg-[var(--bg-tertiary)]">
+                  <thead className="sticky top-0 z-10">
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[10px] uppercase font-bold text-[var(--text-muted)]">
+                      <th className="p-2.5">Call OI (Lakhs)</th>
+                      <th className="p-2.5">Call Chg (Lakhs)</th>
+                      <th className="p-2.5 text-center bg-[var(--bg-elevated)] text-[var(--text-primary)]">Strike</th>
+                      <th className="p-2.5">Put Chg (Lakhs)</th>
+                      <th className="p-2.5">Put OI (Lakhs)</th>
+                      <th className="p-2.5">Diff (PE − CE)</th>
+                      <th className="p-2.5">PCR</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(isEditMode && canEditOI ? rawOiData : visibleRows).map((row, i) => {
+                      const isAtm =
+                        spot !== null &&
+                        nearestStrikeLabel === row.strike.toLocaleString('en-IN')
+                      const strikeDiff = row.putOI - row.callOI
+                      const strikePcr = row.callOI > 0 ? (row.putOI / row.callOI).toFixed(2) : '—'
+
+                      return (
+                        <tr
+                          key={row.strike}
+                          className={`border-b border-[var(--border-subtle)] last:border-0 ${
+                            isAtm ? 'bg-indigo-500/10' : 'hover:bg-[var(--bg-secondary)]/50'
+                          }`}
+                        >
+                          <td className="p-2 font-mono text-rose-400">
+                            {isEditMode && canEditOI ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                defaultValue={(row.callOI / LAKH).toFixed(2)}
+                                onChange={(e) => handleOiChangeInLakhs(i, 'callOI', e.target.value)}
+                                className="w-24 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-rose-500 font-mono text-rose-400 text-right"
+                              />
+                            ) : (
+                              formatLakhs(row.callOI)
+                            )}
+                          </td>
+                          <td className="p-2 font-mono text-rose-300">
+                            {isEditMode && canEditOI ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                defaultValue={(row.callChange / LAKH).toFixed(2)}
+                                onChange={(e) => handleOiChangeInLakhs(i, 'callChange', e.target.value)}
+                                className="w-24 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-[var(--accent-indigo)] font-mono text-right"
+                              />
+                            ) : (
+                              formatLakhs(row.callChange, true)
+                            )}
+                          </td>
+                          <td className="p-2 font-mono font-bold text-center bg-[var(--bg-elevated)]/60 text-[var(--text-primary)]">
+                            {row.strike.toLocaleString('en-IN')}
+                            {isAtm && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded text-[9px] bg-indigo-500/25 text-indigo-300 border border-indigo-500/40">
+                                ATM
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2 font-mono text-emerald-300">
+                            {isEditMode && canEditOI ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                defaultValue={(row.putChange / LAKH).toFixed(2)}
+                                onChange={(e) => handleOiChangeInLakhs(i, 'putChange', e.target.value)}
+                                className="w-24 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-[var(--accent-indigo)] font-mono text-right"
+                              />
+                            ) : (
+                              formatLakhs(row.putChange, true)
+                            )}
+                          </td>
+                          <td className="p-2 font-mono text-emerald-400">
+                            {isEditMode && canEditOI ? (
+                              <input
+                                type="number"
+                                step="0.01"
+                                defaultValue={(row.putOI / LAKH).toFixed(2)}
+                                onChange={(e) => handleOiChangeInLakhs(i, 'putOI', e.target.value)}
+                                className="w-24 bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded px-2 py-1 outline-none focus:border-emerald-500 font-mono text-emerald-400 text-right"
+                              />
+                            ) : (
+                              formatLakhs(row.putOI)
+                            )}
+                          </td>
+                          <td
+                            className={`p-2 font-mono font-semibold ${
+                              strikeDiff >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {formatLakhs(strikeDiff, true)}
+                          </td>
+                          <td className="p-2 font-mono text-[var(--text-secondary)]">{strikePcr}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
 
             {/* Bottom Controls Toggle */}
             <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between">

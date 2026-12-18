@@ -89,6 +89,7 @@ export interface AdminSubscriber {
   user_id: string
   full_name: string
   email: string
+  phone: string
   role: string
   status: string
   created_at: string
@@ -416,29 +417,47 @@ export const subscriptionService = {
     return 0
   },
 
-  /** Every user with their current subscription state, for the admin table. */
+  /** Every user with their current subscription state, for the admin table.
+   *  Fetches profiles and subscriptions in two unambiguous queries so PostgREST
+   *  never throws PGRST201 ("more than one relationship between profiles and subscriptions"). */
   async getAllSubscribers(): Promise<AdminSubscriber[]> {
     await this.expireOverdueSubscriptions()
 
-    const { data, error } = await supabase
+    const { data: profileRows, error: profError } = await supabase
       .from('profiles')
-      .select('*, subscriptions(*, subscription_plans(*))')
+      .select('id, email, full_name, phone, role, status, created_at')
       .order('created_at', { ascending: false })
-      .limit(200)
+      .limit(1000)
 
-    if (error) throw error
-    const profiles = (data || []) as (SubRow & {
+    if (profError) throw profError
+    const profiles = (profileRows || []) as Array<{
       id: string
       email: string
       full_name: string | null
+      phone?: string | null
       role: string
       status: string
       created_at: string
-      subscriptions: SubRow[]
-    })[]
+    }>
+
+    if (profiles.length === 0) return []
+
+    const userIds = profiles.map((p) => p.id)
+    const { data: subRows } = await supabase
+      .from('subscriptions')
+      .select('*, subscription_plans(*)')
+      .in('user_id', userIds)
+      .order('created_at', { ascending: false })
+
+    const subsByUser = new Map<string, SubRow[]>()
+    for (const s of (subRows || []) as SubRow[]) {
+      const list = subsByUser.get(s.user_id) || []
+      list.push(s)
+      subsByUser.set(s.user_id, list)
+    }
 
     return profiles.map((p) => {
-      const subs = p.subscriptions || []
+      const subs = subsByUser.get(p.id) || []
       const running = subs
         .filter((s) => s.status === 'active' || s.status === 'trialing')
         .sort(
@@ -449,8 +468,9 @@ export const subscriptionService = {
 
       return {
         user_id: p.id,
-        full_name: p.full_name || 'Trader',
+        full_name: p.full_name || p.email?.split('@')[0] || 'Trader',
         email: p.email,
+        phone: p.phone || '',
         role: p.role || 'user',
         status: p.status || 'active',
         created_at: p.created_at,
@@ -463,8 +483,8 @@ export const subscriptionService = {
               price: Number(row.subscription_plans?.price ?? 0),
               status: row.status,
               effective_status: computeEffectiveStatus(row),
-              current_period_start: row.current_period_start,
-              current_period_end: row.current_period_end,
+              current_period_start: row.current_period_start || '',
+              current_period_end: row.current_period_end || '',
               days_remaining: row.current_period_end ? daysUntil(row.current_period_end) : 0,
               notes: row.notes ?? null,
             }
@@ -684,20 +704,38 @@ export const subscriptionService = {
     return true
   },
 
-  /** Payment records for the admin. Pass a status to filter ('created' = pending requests). */
-  async getAdminPayments(status?: string) {
+  /** Payment records for the admin. Pass a status to filter ('created' = pending requests).
+   *  Joins profiles separately to avoid ambiguous FK relationship (user_id vs recorded_by). */
+  async getAdminPayments(status?: string): Promise<PaymentRow[]> {
     try {
       let query = supabase
         .from('payments')
-        .select('*, profiles(full_name, email)')
+        .select('*')
         .order('created_at', { ascending: false })
-        .limit(100)
+        .limit(200)
 
       if (status) query = query.eq('status', status)
 
-      const { data, error } = await query
+      const { data: payments, error } = await query
       if (error) throw error
-      return data || []
+      const rows = (payments || []) as PaymentRow[]
+      if (rows.length === 0) return []
+
+      const userIds = Array.from(new Set(rows.map((r) => r.user_id).filter(Boolean)))
+      const { data: profs } = await supabase
+        .from('profiles')
+        .select('id, full_name, email')
+        .in('id', userIds)
+
+      const profMap = new Map<string, { full_name: string | null; email: string | null }>()
+      for (const p of (profs || []) as Array<{ id: string; full_name: string | null; email: string | null }>) {
+        profMap.set(p.id, { full_name: p.full_name, email: p.email })
+      }
+
+      return rows.map((r) => ({
+        ...r,
+        profiles: profMap.get(r.user_id) || null,
+      }))
     } catch {
       return []
     }

@@ -111,9 +111,12 @@ export interface OptionChainResponse {
   rows: OptionChainRow[]
 }
 
-async function getJson<T>(params: Record<string, string>): Promise<T> {
+async function getJson<T>(params: Record<string, string>, noCache = false): Promise<T> {
   const qs = new URLSearchParams(params).toString()
-  const res = await fetch(`${API}?${qs}`, { headers: { Accept: 'application/json' } })
+  const res = await fetch(`${API}?${qs}`, {
+    headers: { Accept: 'application/json' },
+    cache: noCache ? 'no-store' : 'default',
+  })
   const text = await res.text()
   let json: any = null
   try { json = JSON.parse(text) } catch { /* not json */ }
@@ -233,10 +236,15 @@ class AliceBlueService {
   // ------------------------------- market data ----------------------------
   public async getQuotes(symbols: string[]): Promise<{ quotes: AliceBlueQuote[]; marketOpen: boolean }> {
     try {
-      const r = await getJson<{ quotes: AliceBlueQuote[]; marketOpen: boolean }>({
+      const openNow = isMarketOpenIST()
+      const params: Record<string, string> = {
         action: 'quotes',
         symbols: symbols.join(','),
-      })
+      }
+      if (openNow) {
+        params._t = String(Math.floor(Date.now() / 1000))
+      }
+      const r = await getJson<{ quotes: AliceBlueQuote[]; marketOpen: boolean }>(params, openNow)
       if (r?.quotes && r.quotes.length > 0) return r
     } catch {
       // Graceful fallback to benchmark prices when broker is offline / closed
@@ -277,49 +285,61 @@ class AliceBlueService {
   }
 
   /**
-   * Live quote stream.
-   *  1. Preferred: Server-Sent Events pushed by the VPS gateway (ticks arrive
-   *     continuously while the market is open - chart updates as prices move).
-   *  2. Fallback: adaptive polling (1.5s open / 20s closed) if SSE is unavailable.
+   * Guaranteed 1-second real-time quote stream.
+   *  1. Connects via SSE when a remote gateway is configured for instant push ticks.
+   *  2. Runs a 1-second watchdog poller alongside SSE: whenever SSE hasn't delivered
+   *     a tick in the last 1.3s (e.g. proxy buffering, Vercel serverless, or reconnect),
+   *     it fetches fresh quotes every 1000ms so charts update every single second.
    */
   public subscribeQuotes(symbols: string[], cb: QuoteListener): () => void {
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let es: EventSource | null = null
     let sseFailures = 0
+    let lastPushAt = 0
+    let inFlight = false
 
-    const poll = async () => {
+    const deliver = (quotes: AliceBlueQuote[], marketOpen: boolean) => {
       if (stopped) return
-      let delay = isMarketOpenIST() ? 1000 : 20000
-      if (typeof document !== 'undefined' && document.hidden) {
-        delay = 5000
-      } else {
-        try {
-          const r = await this.getQuotes(symbols)
-          if (!stopped) cb(r.quotes, { marketOpen: r.marketOpen })
-          delay = r.marketOpen ? 1000 : 20000
-        } catch {
-          delay = 8000
-        }
-      }
-      if (!stopped) timer = setTimeout(poll, delay)
+      cb(quotes, { marketOpen })
     }
 
-    const startPolling = () => {
-      if (stopped || timer) return
-      void poll()
+    const tickLoop = async () => {
+      if (stopped) return
+      const openNow = isMarketOpenIST()
+      const hidden = typeof document !== 'undefined' && document.hidden
+      const delay = hidden ? 4000 : openNow ? 1000 : 10000
+
+      // Only skip HTTP fetch if SSE just pushed a live tick within the last 1.25s
+      const sseFresh = es !== null && Date.now() - lastPushAt < 1250
+      if (!sseFresh && !inFlight && !hidden) {
+        inFlight = true
+        try {
+          const r = await this.getQuotes(symbols)
+          deliver(r.quotes, r.marketOpen)
+        } catch {
+          // Next 1s tick will retry
+        } finally {
+          inFlight = false
+        }
+      }
+
+      if (!stopped) {
+        timer = setTimeout(() => void tickLoop(), delay)
+      }
     }
 
     const startStream = () => {
-      if (stopped || !REMOTE || typeof EventSource === 'undefined') return false
+      if (stopped || !REMOTE || typeof EventSource === 'undefined') return
       try {
         es = new EventSource(`${API}?action=stream&symbols=${encodeURIComponent(symbols.join(','))}`)
         es.addEventListener('quotes', (ev: MessageEvent) => {
           if (stopped) return
           sseFailures = 0
+          lastPushAt = Date.now()
           try {
             const data = JSON.parse(ev.data)
-            cb(data.quotes || [], { marketOpen: Boolean(data.marketOpen) })
+            deliver(data.quotes || [], Boolean(data.marketOpen))
           } catch { /* ignore malformed frame */ }
         })
         es.onerror = () => {
@@ -327,20 +347,16 @@ class AliceBlueService {
           if (sseFailures >= 3) {
             try { es?.close() } catch { /* ignore */ }
             es = null
-            startPolling() // gateway unreachable / proxy without SSE -> poll
           }
         }
-        return true
       } catch {
-        return false
+        es = null
       }
     }
 
-    // One immediate fetch so the UI is populated instantly, then stream.
-    void this.getQuotes(symbols)
-      .then((r) => { if (!stopped) cb(r.quotes, { marketOpen: r.marketOpen }) })
-      .catch(() => undefined)
-      .finally(() => { if (!startStream()) startPolling() })
+    // Immediate bootstrap fetch, start SSE + 1-second guaranteed heartbeat
+    startStream()
+    void tickLoop()
 
     return () => {
       stopped = true

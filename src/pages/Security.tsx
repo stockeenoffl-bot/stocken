@@ -14,6 +14,8 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { aliceBlueService, type GatewayStatus } from '@/services/aliceBlueService'
+import { userService } from '@/services/userService'
+import { exportUsersToCSV, exportUsersToPDF } from '@/lib/exportUsers'
 import { supabase } from '@/lib/supabase'
 import { toast } from 'sonner'
 
@@ -48,6 +50,43 @@ export default function Security() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [updatingPassword, setUpdatingPassword] = useState(false)
+  const [exportBusy, setExportBusy] = useState<'csv' | 'pdf' | 'json' | null>(null)
+
+  const handleRealExport = async (kind: 'csv' | 'pdf' | 'json') => {
+    setExportBusy(kind)
+    try {
+      const allUsers = await userService.getAllUsersForExport()
+      if (kind === 'csv') {
+        exportUsersToCSV(allUsers)
+        toast.success(`Downloaded CSV backup (${allUsers.length} users)`)
+      } else if (kind === 'pdf') {
+        exportUsersToPDF(allUsers)
+        toast.success(`Downloaded PDF report (${allUsers.length} users)`)
+      } else {
+        const payload = JSON.stringify(
+          { exportedAt: new Date().toISOString(), totalUsers: allUsers.length, users: allUsers },
+          null,
+          2
+        )
+        const blob = new Blob([payload], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `zonal-edge-backup-${new Date().toISOString().slice(0, 10)}.json`
+        document.body.appendChild(a)
+        a.click()
+        setTimeout(() => {
+          document.body.removeChild(a)
+          URL.revokeObjectURL(url)
+        }, 400)
+        toast.success(`Downloaded JSON backup (${allUsers.length} users)`)
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Export failed')
+    } finally {
+      setExportBusy(null)
+    }
+  }
 
   const handleUpdatePassword = async () => {
     if (newPassword.length < 6) {
@@ -453,28 +492,43 @@ export default function Security() {
               </div>
 
               {/* Backup triggers */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] space-y-2">
-                  <span className="text-xs font-bold text-[var(--text-primary)] block">Export Backup JSON</span>
-                  <span className="text-[9px] text-[var(--text-muted)] block">Downloads configuration states, coupons, active banner contexts, and pdf metadata.</span>
+                  <span className="text-xs font-bold text-[var(--text-primary)] block">Download Users CSV</span>
+                  <span className="text-[9px] text-[var(--text-muted)] block">Excel-compatible CSV containing Name, Mobile, Email, Password, Created Date &amp; Time, Plan, and Expiry Date.</span>
                   <button
                     type="button"
-                    onClick={() => handleSave('Exporting Backup JSON...')}
-                    className="px-3 py-1.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[10px] hover:text-white transition-colors"
+                    disabled={exportBusy !== null}
+                    onClick={() => void handleRealExport('csv')}
+                    className="px-3 py-1.5 rounded bg-emerald-600 text-white font-bold text-[10px] hover:bg-emerald-500 transition-colors disabled:opacity-50"
                   >
-                    Export State Data
+                    {exportBusy === 'csv' ? 'Exporting CSV...' : 'Download CSV'}
                   </button>
                 </div>
 
                 <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] space-y-2">
-                  <span className="text-xs font-bold text-[var(--text-primary)] block">Download Users database</span>
-                  <span className="text-[9px] text-[var(--text-muted)] block">CSV backup file listing subscriber names, emails, plans, and authorization stats.</span>
+                  <span className="text-xs font-bold text-[var(--text-primary)] block">Download Users PDF</span>
+                  <span className="text-[9px] text-[var(--text-muted)] block">Formatted multi-page Landscape A4 PDF table of all registered members and plan expiries.</span>
                   <button
                     type="button"
-                    onClick={() => handleSave('Downloading Users CSV Backup...')}
-                    className="px-3 py-1.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[10px] hover:text-white transition-colors"
+                    disabled={exportBusy !== null}
+                    onClick={() => void handleRealExport('pdf')}
+                    className="px-3 py-1.5 rounded bg-amber-500 text-slate-950 font-bold text-[10px] hover:bg-amber-400 transition-colors disabled:opacity-50"
                   >
-                    Download CSV
+                    {exportBusy === 'pdf' ? 'Generating PDF...' : 'Download PDF'}
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] space-y-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] block">Export Full JSON Backup</span>
+                  <span className="text-[9px] text-[var(--text-muted)] block">Complete structured JSON snapshot of all member profiles, credentials, and subscriptions.</span>
+                  <button
+                    type="button"
+                    disabled={exportBusy !== null}
+                    onClick={() => void handleRealExport('json')}
+                    className="px-3 py-1.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[10px] font-semibold hover:text-white transition-colors disabled:opacity-50"
+                  >
+                    {exportBusy === 'json' ? 'Exporting JSON...' : 'Export JSON'}
                   </button>
                 </div>
               </div>

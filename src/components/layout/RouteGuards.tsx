@@ -140,12 +140,13 @@ export function ClientRoute() {
 }
 
 export function PublicRoute() {
-  const { session, loading, isRecovery, isApproved, hasEditorAccess } = useAuth()
+  const { session, initialLoading, loading, isRecovery, isApproved, hasEditorAccess } = useAuth()
 
-  if (loading) return <FullScreenLoader />
+  // Only show full-screen loader on first app boot — NEVER unmount <Login /> during active form submission!
+  if (initialLoading) return <FullScreenLoader />
   if (isRecovery) return <Navigate to="/reset-password" replace />
 
-  if (session && isApproved) {
+  if (!loading && session && isApproved) {
     return <Navigate to={hasEditorAccess ? '/dashboard' : '/app'} replace />
   }
 

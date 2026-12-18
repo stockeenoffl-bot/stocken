@@ -114,12 +114,27 @@ function generateFallbackOptionChain(market: string, expiry?: string): OptionCha
     const strike = centerStrike + i * step
     const dist = (strike - spot) / step
 
-    // Realistic Call/Put OI distribution: Call resistance above spot, Put support below spot
-    const callOI = Math.round(Math.max(15000, (120000 + Math.max(0, dist) * 45000 - Math.abs(dist - 3) * 12000) * (1 + Math.sin(strike) * 0.12)))
-    const putOI = Math.round(Math.max(15000, (125000 + Math.max(0, -dist) * 48000 - Math.abs(dist + 3) * 12000) * (1 + Math.cos(strike) * 0.12)))
+    // Realistic NSE/BSE Call & Put OI distribution in shares (1 Lakh = 1,00,000 -> ~18 L to ~88 L per active strike)
+    const proximityBoost = Math.max(0.25, 1.35 - Math.abs(dist) * 0.09)
+    const roundStrikeBoost = strike % (step * 2) === 0 ? 1.32 : 1.0
+    const callBias = dist >= 0 ? 1.28 : 0.62
+    const putBias = dist <= 0 ? 1.34 : 0.58
 
-    const callChange = Math.round(callOI * 0.08 * (dist > 0 ? 1 : -0.5))
-    const putChange = Math.round(putOI * 0.09 * (dist < 0 ? 1 : -0.4))
+    const callOI = Math.round(
+      Math.max(
+        350000,
+        3600000 * proximityBoost * roundStrikeBoost * callBias * (1 + Math.sin(strike * 0.03) * 0.16)
+      )
+    )
+    const putOI = Math.round(
+      Math.max(
+        350000,
+        3850000 * proximityBoost * roundStrikeBoost * putBias * (1 + Math.cos(strike * 0.03) * 0.16)
+      )
+    )
+
+    const callChange = Math.round(callOI * 0.14 * (dist >= 0 ? 1 : -0.45))
+    const putChange = Math.round(putOI * 0.16 * (dist <= 0 ? 1 : -0.4))
 
     const callIntrinsic = Math.max(0, spot - strike)
     const putIntrinsic = Math.max(0, strike - spot)

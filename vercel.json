@@ -5,6 +5,10 @@
       "destination": "/api/broker"
     },
     {
+      "source": "/api/admin-users",
+      "destination": "/api/admin-users"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

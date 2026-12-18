@@ -1,8 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
+import { MANUAL_PAYMENT } from '@/services/subscriptionService'
 import { motion } from 'framer-motion'
-import { Mail, ArrowLeft, Loader2, CheckCircle2, AlertTriangle, RefreshCw } from 'lucide-react'
+import {
+  Mail,
+  ArrowLeft,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  MessageCircle,
+} from 'lucide-react'
 
 function getResetRedirectUrl(): string {
   const configured = (import.meta.env.VITE_SITE_URL as string | undefined)?.trim()
@@ -31,13 +40,25 @@ export default function ForgotPassword() {
 
     try {
       const cleanEmail = targetEmail.trim().toLowerCase()
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+      let { error: resetError } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
         redirectTo: getResetRedirectUrl(),
       })
 
+      // If Supabase rejects redirectTo because Redirect URLs allowlist wasn't configured yet, retry cleanly
+      if (resetError && /redirect/i.test(resetError.message)) {
+        const fallbackRes = await supabase.auth.resetPasswordForEmail(cleanEmail)
+        resetError = fallbackRes.error
+      }
+
       if (resetError) {
-        if (/rate limit/i.test(resetError.message)) {
-          setError('Too many reset emails requested. Please wait a couple of minutes before trying again.')
+        if (/rate limit|60 seconds/i.test(resetError.message)) {
+          setError(
+            'Password reset email limit reached. Please wait a couple of minutes or contact the administrator on WhatsApp to reset your password immediately.'
+          )
+        } else if (/database|unexpected/i.test(resetError.message)) {
+          setError(
+            'Could not send recovery email right now. Please contact the administrator on WhatsApp to reset your password immediately.'
+          )
         } else {
           setError(resetError.message)
         }
@@ -80,8 +101,9 @@ export default function ForgotPassword() {
             </div>
             <h2 className="text-xl font-bold text-[var(--text-primary)] mb-2">Check Your Email</h2>
             <p className="text-xs text-[var(--text-secondary)] mb-5 leading-relaxed">
-              If an account exists for <strong className="text-white font-mono">{email.trim().toLowerCase()}</strong>,
-              we&apos;ve sent a secure password reset link. Click the link in your email to set a new password.
+              If an approved account exists for{' '}
+              <strong className="text-white font-mono">{email.trim().toLowerCase()}</strong>, we&apos;ve
+              sent a password reset link. Check your inbox (and spam folder) and open the link to set a new password.
             </p>
 
             {error && (
@@ -121,16 +143,29 @@ export default function ForgotPassword() {
                 />
                 <span className="text-base font-bold text-white">Zonal Edge</span>
               </Link>
-              <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">Reset Password</h1>
+              <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">
+                Reset Password
+              </h1>
               <p className="text-xs text-[var(--text-muted)] mt-1.5">
-                Enter your registered email address and we&apos;ll send you a secure link to create a new password.
+                Enter your registered email address to receive a password reset link, or request a quick reset from the admin.
               </p>
             </div>
 
             {error && (
-              <div className="mb-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-start gap-2.5">
-                <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-400" />
-                <span className="leading-relaxed">{error}</span>
+              <div className="mb-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-400" />
+                  <span className="leading-relaxed">{error}</span>
+                </div>
+                <a
+                  href={MANUAL_PAYMENT.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400 hover:underline pl-6"
+                >
+                  <MessageCircle size={13} />
+                  Ask Admin on WhatsApp to Reset Password
+                </a>
               </div>
             )}
 

@@ -5,7 +5,7 @@ export interface ZoneDefinition {
   label?: string
 }
 
-export type DrawingType = 'line' | 'hline' | 'zone' | 'text'
+export type DrawingType = 'line' | 'arrow' | 'hline' | 'zone' | 'fib' | 'text'
 
 /** A chart annotation. Times are real unix seconds (UTC), prices are index points. */
 export interface ChartDrawing {
@@ -16,4 +16,7 @@ export interface ChartDrawing {
   time2: number
   price2: number
   text?: string
+  label?: string
+  color?: string
+  lineStyle?: 'solid' | 'dashed'
 }

@@ -46,7 +46,14 @@ export default function Create() {
   const [selectedMarket, setSelectedMarket] = useState<'NIFTY 50' | 'SENSEX'>(
     globalMarket === 'SENSEX' ? 'SENSEX' : 'NIFTY 50'
   )
-  const [analysisDate, setAnalysisDate] = useState('29 Apr 2025')
+  const [analysisDate, setAnalysisDate] = useState(() =>
+    new Date().toLocaleDateString('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })
+  )
   const [isSaving, setIsSaving] = useState(false)
   const [showAdditionalZone, setShowAdditionalZone] = useState(false)
   const [customDrawings, setCustomDrawings] = useState<ChartDrawing[]>([])

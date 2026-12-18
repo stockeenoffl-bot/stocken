@@ -15,13 +15,20 @@ import {
   Eye,
   EyeOff,
   Check,
+  Download,
+  FileText,
+  Copy,
+  Pencil,
+  Phone,
 } from 'lucide-react'
 import {
   userService,
+  formatISTDate,
   type PaginatedUserRow,
   type UserCounts,
 } from '@/services/userService'
 import { subscriptionService, errMsg } from '@/services/subscriptionService'
+import { exportUsersToCSV, exportUsersToPDF } from '@/services/exportHelper'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/AuthContext'
 
@@ -32,15 +39,10 @@ const PLAN_OPTIONS = [
 
 const PAGE_SIZE = 25
 
-const fmtDay = (iso?: string | null) =>
-  iso
-    ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-    : '—'
-
 function generateTempPassword(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$'
   let out = ''
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 10; i++) {
     out += chars[Math.floor(Math.random() * chars.length)]
   }
   return out
@@ -49,7 +51,7 @@ function generateTempPassword(): string {
 export default function Users() {
   const { hasAdminAccess, isEditor, canViewSubscriptions } = useAuth()
 
-  const [activeSubTab, setActiveSubTab] = useState<'pending' | 'directory' | 'plans'>('directory')
+  const [activeSubTab, setActiveSubTab] = useState<'directory' | 'pending' | 'plans'>('directory')
   const [searchInput, setSearchInput] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
@@ -68,21 +70,38 @@ export default function Users() {
   })
   const [loading, setLoading] = useState(true)
   const [busyUserId, setBusyUserId] = useState<string | null>(null)
+  const [exportingType, setExportingType] = useState<'csv' | 'pdf' | null>(null)
+
+  // Track which row passwords are visible in the table
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({})
 
   // Add Member Modal State
   const [showAddModal, setShowAddModal] = useState(false)
   const [creatingUser, setCreatingUser] = useState(false)
-  const [showNewPw, setShowNewPw] = useState(false)
+  const [showNewPw, setShowNewPw] = useState(true)
   const [newUser, setNewUser] = useState({
     fullName: '',
+    phone: '',
     email: '',
     password: '',
     role: 'user' as 'user' | 'editor' | 'admin',
     autoApprove: true,
-    plan: 'none',
+    plan: 'quarterly',
   })
 
-  // Debounce search input to prevent query spam
+  // Edit Member Modal State
+  const [editTarget, setEditTarget] = useState<PaginatedUserRow | null>(null)
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [showEditPw, setShowEditPw] = useState(true)
+  const [editForm, setEditForm] = useState({
+    fullName: '',
+    phone: '',
+    role: 'user',
+    status: 'active',
+    newPassword: '',
+    plan: 'keep',
+  })
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchInput)
@@ -92,30 +111,30 @@ export default function Users() {
   }, [searchInput])
 
   const loadData = useCallback(async () => {
+    setLoading(true)
+    if (canViewSubscriptions) {
+      await subscriptionService.expireOverdueSubscriptions().catch(() => 0)
+    }
+
+    // Load KPI counts independently so counts NEVER stay 0 if anything else fails
+    userService
+      .getUserCounts()
+      .then((c) => setCounts(c))
+      .catch((e) => console.warn('Counts error:', e))
+
     try {
-      setLoading(true)
-      // Run overdue subscription expiry sweep best-effort for billing admins
-      if (canViewSubscriptions) {
-        await subscriptionService.expireOverdueSubscriptions()
-      }
-
       const effectiveStatus = activeSubTab === 'pending' ? 'pending' : statusFilter
-
-      const [pageResult, countsResult] = await Promise.all([
-        userService.getUsersPaginated({
-          page,
-          pageSize: PAGE_SIZE,
-          search: debouncedSearch,
-          role: roleFilter,
-          status: effectiveStatus,
-        }),
-        userService.getUserCounts(),
-      ])
+      const pageResult = await userService.getUsersPaginated({
+        page,
+        pageSize: PAGE_SIZE,
+        search: debouncedSearch,
+        role: roleFilter,
+        status: effectiveStatus,
+      })
 
       setUsers(pageResult.users)
       setTotalCount(pageResult.totalCount)
       setTotalPages(pageResult.totalPages)
-      setCounts(countsResult)
     } catch (error) {
       toast.error('Failed to load users: ' + errMsg(error))
     } finally {
@@ -127,16 +146,37 @@ export default function Users() {
     void loadData()
   }, [loadData])
 
-  // Auto-open Pending tab on first load if there are pending users waiting
-  const [initializedTab, setInitializedTab] = useState(false)
-  useEffect(() => {
-    if (!initializedTab && !loading) {
-      setInitializedTab(true)
-      if (counts.pending > 0) {
-        setActiveSubTab('pending')
+  const copyText = (value: string, label: string) => {
+    if (!value) return
+    void navigator.clipboard.writeText(value)
+    toast.success(`${label} copied to clipboard`)
+  }
+
+  const togglePwVisibility = (id: string) => {
+    setVisiblePasswords((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  const handleExport = async (format: 'csv' | 'pdf') => {
+    setExportingType(format)
+    try {
+      const allUsers = await userService.getAllUsersForExport()
+      if (allUsers.length === 0) {
+        toast.info('No user records available to export.')
+        return
       }
+      if (format === 'csv') {
+        exportUsersToCSV(allUsers)
+        toast.success(`Exported ${allUsers.length} users to CSV`)
+      } else {
+        exportUsersToPDF(allUsers)
+        toast.success(`Exported ${allUsers.length} users to PDF`)
+      }
+    } catch (err) {
+      toast.error(`Failed to export ${format.toUpperCase()}: ` + errMsg(err))
+    } finally {
+      setExportingType(null)
     }
-  }, [initializedTab, loading, counts.pending])
+  }
 
   const handleApproveUser = async (user: PaginatedUserRow) => {
     setBusyUserId(user.id)
@@ -200,8 +240,7 @@ export default function Users() {
 
     setBusyUserId(user.id)
     try {
-      // If user is still pending, approve their access as well when assigning a paid plan
-      if (user.status === 'pending') {
+      if (user.status !== 'active') {
         await userService.approveUser(user.id)
       }
       await userService.updateUserPlan(user.id, newPlanSlug)
@@ -224,37 +263,105 @@ export default function Users() {
 
     setCreatingUser(true)
     try {
-      await userService.createMemberAccount({
+      const result = await userService.createMemberAccount({
         fullName: newUser.fullName,
+        phone: newUser.phone,
         email: newUser.email,
         password: newUser.password,
         role: newUser.role,
         autoApprove: newUser.autoApprove,
         planSlug: canViewSubscriptions ? newUser.plan : 'none',
       })
-      toast.success(
-        `Account created for ${newUser.fullName}${newUser.autoApprove ? ' with active access' : ' (pending approval)'}.`
-      )
+
+      if (result.existed) {
+        toast.success(
+          result.passwordUpdated
+            ? `Existing user ${newUser.fullName} updated, password reset, and plan activated!`
+            : `Existing user ${newUser.fullName} activated and plan updated!`
+        )
+      } else {
+        toast.success(
+          `Member ${newUser.fullName} created${newUser.autoApprove ? ' with active access' : ''}!`
+        )
+      }
+
       setShowAddModal(false)
+      setActiveSubTab('directory')
+      setStatusFilter('all')
+      setPage(1)
       setNewUser({
         fullName: '',
+        phone: '',
         email: '',
         password: '',
         role: 'user',
         autoApprove: true,
-        plan: 'none',
+        plan: 'quarterly',
       })
       await loadData()
     } catch (err) {
-      toast.error('Failed to create member: ' + errMsg(err))
+      toast.error('Failed to add member: ' + errMsg(err))
     } finally {
       setCreatingUser(false)
     }
   }
 
-  const subTabs: { id: 'pending' | 'directory' | 'plans'; label: string; badge?: number }[] = [
+  const openEditModal = (user: PaginatedUserRow) => {
+    setEditTarget(user)
+    setEditForm({
+      fullName: user.full_name,
+      phone: user.phone || '',
+      role: user.role === 'super_admin' ? 'super_admin' : user.role,
+      status: user.status,
+      newPassword: user.password_record || '',
+      plan: 'keep',
+    })
+    setShowEditPw(true)
+  }
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editTarget) return
+    if (!editForm.fullName.trim()) {
+      toast.error('Full name is required.')
+      return
+    }
+    if (editForm.newPassword && editForm.newPassword.trim().length > 0 && editForm.newPassword.trim().length < 6) {
+      toast.error('Password must be at least 6 characters.')
+      return
+    }
+
+    setSavingEdit(true)
+    try {
+      const pwChanged = editForm.newPassword.trim() !== (editTarget.password_record || '')
+      await userService.updateMemberDetails({
+        userId: editTarget.id,
+        fullName: editForm.fullName,
+        phone: editForm.phone,
+        email: editTarget.email,
+        role: editForm.role,
+        status: editForm.status,
+        newPassword: editForm.newPassword.trim() ? editForm.newPassword.trim() : undefined,
+        planSlug: canViewSubscriptions ? editForm.plan : 'keep',
+      })
+
+      toast.success(
+        pwChanged
+          ? `Updated details & password record for ${editForm.fullName}`
+          : `Updated details for ${editForm.fullName}`
+      )
+      setEditTarget(null)
+      await loadData()
+    } catch (err) {
+      toast.error('Failed to update member: ' + errMsg(err))
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  const subTabs: { id: 'directory' | 'pending' | 'plans'; label: string; badge?: number }[] = [
+    { id: 'directory', label: 'All Members Directory' },
     { id: 'pending', label: 'Pending Approvals', badge: counts.pending },
-    { id: 'directory', label: 'User Directory' },
     ...(canViewSubscriptions ? [{ id: 'plans' as const, label: 'Plan Assignment' }] : []),
   ]
 
@@ -268,12 +375,12 @@ export default function Users() {
       transition={{ duration: 0.2 }}
       className="space-y-5"
     >
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Top Header & Export / Add Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-bold text-[var(--text-primary)] tracking-tight">
-              User &amp; Access Management
+              User &amp; Subscriber Database
             </h1>
             {isEditor && !hasAdminAccess && (
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/30">
@@ -282,11 +389,39 @@ export default function Users() {
             )}
           </div>
           <p className="text-xs text-[var(--text-muted)] mt-1">
-            Approve new member registrations, control portal access, and manage roles &amp; plans.
+            View every member&apos;s Name, Mobile, Email, Password, Created Date &amp; Time, Plan, and Expiry Date.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExport('csv')}
+            disabled={exportingType !== null}
+            className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
+          >
+            {exportingType === 'csv' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Download size={14} />
+            )}
+            <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExport('pdf')}
+            disabled={exportingType !== null}
+            className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500/10 border border-amber-500/30 text-amber-300 hover:bg-amber-500/20 transition-colors disabled:opacity-50"
+          >
+            {exportingType === 'pdf' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <FileText size={14} />
+            )}
+            <span>Export PDF</span>
+          </button>
+
           <button
             type="button"
             onClick={() => void loadData()}
@@ -321,7 +456,7 @@ export default function Users() {
             <Clock size={16} className="text-amber-400 shrink-0" />
             <span>
               <strong className="text-amber-300 font-bold">{counts.pending}</strong>{' '}
-              {counts.pending === 1 ? 'account is' : 'accounts are'} waiting for administrator approval to log in.
+              {counts.pending === 1 ? 'account is' : 'accounts are'} waiting for administrator approval.
             </span>
           </div>
           <button
@@ -332,13 +467,13 @@ export default function Users() {
             }}
             className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 transition-colors shrink-0"
           >
-            Review Pending Requests
+            Review Pending
           </button>
         </div>
       )}
 
       {/* KPI Metrics Bar */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <button
           type="button"
           onClick={() => {
@@ -354,6 +489,36 @@ export default function Users() {
           <h4 className="text-2xl font-mono font-bold text-[var(--text-primary)] mt-1">
             {counts.total}
           </h4>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSubTab('directory')
+            setStatusFilter('active')
+            setPage(1)
+          }}
+          className="text-left p-4 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-active)] transition-colors"
+        >
+          <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)] block">
+            Active Accounts
+          </span>
+          <h4 className="text-2xl font-mono font-bold text-emerald-400 mt-1">{counts.active}</h4>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveSubTab('directory')
+            setStatusFilter('all')
+            setPage(1)
+          }}
+          className="text-left p-4 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-active)] transition-colors"
+        >
+          <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)] block">
+            Active Paid Plans
+          </span>
+          <h4 className="text-2xl font-mono font-bold text-indigo-400 mt-1">{counts.paid}</h4>
         </button>
 
         <button
@@ -378,25 +543,10 @@ export default function Users() {
           type="button"
           onClick={() => {
             setActiveSubTab('directory')
-            setStatusFilter('active')
-            setPage(1)
-          }}
-          className="text-left p-4 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-active)] transition-colors"
-        >
-          <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)] block">
-            Active Accounts
-          </span>
-          <h4 className="text-2xl font-mono font-bold text-emerald-400 mt-1">{counts.active}</h4>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveSubTab('directory')
             setStatusFilter('suspended')
             setPage(1)
           }}
-          className="text-left p-4 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-active)] transition-colors"
+          className="col-span-2 lg:col-span-1 text-left p-4 rounded-xl border bg-[var(--bg-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-active)] transition-colors"
         >
           <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)] block">
             Suspended
@@ -442,7 +592,6 @@ export default function Users() {
 
       {/* Main Panel */}
       <div className="rounded-xl border p-4 sm:p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] space-y-4">
-        {/* Search & Filters Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
           <div>
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -450,21 +599,20 @@ export default function Users() {
                 ? 'Accounts Awaiting Access Approval'
                 : activeSubTab === 'plans'
                 ? 'Subscription Plan Assignment'
-                : 'User Directory'}
+                : 'Complete Member Records'}
             </h3>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
               {activeSubTab === 'pending'
-                ? 'Newly registered accounts cannot log in until you grant them access below.'
-                : activeSubTab === 'plans'
-                ? 'Manually assign Quarterly (3 months) or Annual (12 months) access after receiving payment.'
-                : 'Search, filter, approve access, or adjust roles across all registered accounts.'}
+                ? 'Approve or decline access requests below.'
+                : 'All registered members with Name, Mobile, Email, Password, Created Date & Time (IST), Plan, and Expiry Date.'}
             </p>
           </div>
           <span className="text-[11px] text-[var(--text-muted)] font-mono shrink-0">
-            {totalCount > 0 ? `Showing ${startIndex}–${endIndex} of ${totalCount}` : '0 results'}
+            {totalCount > 0 ? `Showing ${startIndex}–${endIndex} of ${totalCount} members` : '0 results'}
           </span>
         </div>
 
+        {/* Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="relative">
             <Search
@@ -473,7 +621,7 @@ export default function Users() {
             />
             <input
               type="text"
-              placeholder="Search name or email..."
+              placeholder="Search name, mobile, or email..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               className="w-full pl-9 pr-4 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
@@ -504,8 +652,8 @@ export default function Users() {
               className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
             >
               <option value="all">All Statuses</option>
-              <option value="pending">Pending Approval</option>
               <option value="active">Active Only</option>
+              <option value="pending">Pending Approval</option>
               <option value="suspended">Suspended Only</option>
             </select>
           ) : (
@@ -526,9 +674,9 @@ export default function Users() {
             ) : users.length === 0 ? (
               <div className="py-12 text-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-tertiary)]/40">
                 <CheckCircle2 size={28} className="text-emerald-400 mx-auto mb-2 opacity-80" />
-                <p className="text-sm font-semibold text-[var(--text-primary)]">All caught up</p>
+                <p className="text-sm font-semibold text-[var(--text-primary)]">No pending requests</p>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
-                  There are no pending accounts waiting for approval right now.
+                  All accounts have been reviewed. Switch to All Members Directory to see everyone.
                 </p>
               </div>
             ) : (
@@ -547,12 +695,14 @@ export default function Users() {
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
                           Pending
                         </span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold uppercase bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                          {user.role === 'editor' ? 'Chart Editor' : 'Subscriber'}
-                        </span>
+                        {user.phone && (
+                          <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                            {user.phone}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs font-mono text-[var(--text-muted)] mt-1">
-                        {user.email} &middot; Registered {fmtDay(user.created_at)}
+                        {user.email} &middot; Created {user.created_date} at {user.created_time}
                       </div>
                     </div>
 
@@ -583,11 +733,7 @@ export default function Users() {
                         onClick={() => void handleApproveUser(user)}
                         className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center gap-1.5 disabled:opacity-60"
                       >
-                        {isBusy ? (
-                          <Loader2 size={13} className="animate-spin" />
-                        ) : (
-                          <Check size={14} />
-                        )}
+                        {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Check size={14} />}
                         Approve Access
                       </button>
 
@@ -598,7 +744,7 @@ export default function Users() {
                         className="px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold transition-colors flex items-center gap-1 disabled:opacity-60"
                       >
                         <ShieldBan size={13} />
-                        Decline
+                        Reject
                       </button>
                     </div>
                   </div>
@@ -608,72 +754,159 @@ export default function Users() {
           </div>
         )}
 
-        {/* Directory & Plan Table View */}
+        {/* Complete Full-Detail Directory Table */}
         {activeSubTab !== 'pending' && (
           <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
-            <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[680px]">
+            <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[1080px]">
               <thead>
-                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
-                  <th className="p-3">User</th>
-                  <th className="p-3">Role</th>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[10px] uppercase tracking-wider font-bold text-[var(--text-muted)]">
+                  <th className="p-3">#</th>
+                  <th className="p-3">Name &amp; Role</th>
+                  <th className="p-3">Mobile</th>
+                  <th className="p-3">Email</th>
+                  {hasAdminAccess && <th className="p-3">Password</th>}
+                  <th className="p-3">Created Date</th>
+                  <th className="p-3">Created Time</th>
                   {canViewSubscriptions && <th className="p-3">Plan</th>}
-                  {canViewSubscriptions && <th className="p-3">Expires</th>}
-                  <th className="p-3">Access Status</th>
-                  <th className="p-3">Joined</th>
-                  <th className="p-3 text-right">Action</th>
+                  {canViewSubscriptions && <th className="p-3">Expiry Date</th>}
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={canViewSubscriptions ? 7 : 5} className="p-10 text-center">
+                    <td colSpan={11} className="p-10 text-center">
                       <Loader2 className="animate-spin text-[var(--accent-indigo)] mx-auto" />
                     </td>
                   </tr>
                 ) : users.length > 0 ? (
-                  users.map((user) => {
+                  users.map((user, idx) => {
                     const isBusy = busyUserId === user.id
                     const planRunning =
                       user.plan_status === 'active' ||
                       user.plan_status === 'trialing' ||
                       user.plan_status === 'cancelling'
                     const isSuper = user.role === 'super_admin'
+                    const pwShown = Boolean(visiblePasswords[user.id])
+                    const rowNum = (page - 1) * PAGE_SIZE + idx + 1
 
                     return (
                       <tr
                         key={user.id}
                         className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]/50 transition-colors"
                       >
+                        <td className="p-3 font-mono text-[11px] text-[var(--text-muted)]">{rowNum}</td>
+
+                        {/* Name & Role */}
                         <td className="p-3">
                           <div className="font-semibold text-[var(--text-primary)]">{user.full_name}</div>
-                          <div className="font-mono text-[10px] text-[var(--text-muted)]">{user.email}</div>
+                          <div className="mt-1">
+                            {isSuper ? (
+                              <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                SUPER ADMIN
+                              </span>
+                            ) : (
+                              <select
+                                value={user.role}
+                                disabled={isBusy}
+                                onChange={(e) => void handleChangeRole(user, e.target.value)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border outline-none bg-[var(--bg-secondary)] ${
+                                  user.role === 'admin'
+                                    ? 'text-indigo-400 border-indigo-500/30'
+                                    : user.role === 'editor' || user.role === 'analyst'
+                                    ? 'text-blue-400 border-blue-500/30'
+                                    : 'text-slate-300 border-slate-500/30'
+                                }`}
+                              >
+                                <option value="user">Subscriber</option>
+                                <option value="editor">Editor</option>
+                                {hasAdminAccess && <option value="admin">Admin</option>}
+                              </select>
+                            )}
+                          </div>
                         </td>
 
-                        <td className="p-3">
-                          {isSuper ? (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                              SUPER ADMIN
-                            </span>
+                        {/* Mobile */}
+                        <td className="p-3 font-mono text-[11px]">
+                          {user.phone ? (
+                            <span className="text-[var(--text-primary)]">{user.phone}</span>
                           ) : (
-                            <select
-                              value={user.role}
-                              disabled={isBusy}
-                              onChange={(e) => void handleChangeRole(user, e.target.value)}
-                              className={`px-2 py-1 rounded text-[10px] font-bold border outline-none bg-[var(--bg-secondary)] ${
-                                user.role === 'admin'
-                                  ? 'text-indigo-400 border-indigo-500/30'
-                                  : user.role === 'editor' || user.role === 'analyst'
-                                  ? 'text-blue-400 border-blue-500/30'
-                                  : 'text-slate-300 border-slate-500/30'
-                              }`}
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(user)}
+                              className="text-[10px] text-[var(--text-muted)] hover:text-indigo-300 underline decoration-dotted"
                             >
-                              <option value="user">Subscriber</option>
-                              <option value="editor">Editor</option>
-                              {hasAdminAccess && <option value="admin">Admin</option>}
-                            </select>
+                              + Add mobile
+                            </button>
                           )}
                         </td>
 
+                        {/* Email */}
+                        <td className="p-3">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[11px] text-[var(--text-primary)]">
+                              {user.email}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => copyText(user.email, 'Email')}
+                              title="Copy email"
+                              className="p-1 rounded text-[var(--text-muted)] hover:text-white hover:bg-[var(--bg-secondary)]"
+                            >
+                              <Copy size={11} />
+                            </button>
+                          </div>
+                        </td>
+
+                        {/* Password */}
+                        {hasAdminAccess && (
+                          <td className="p-3">
+                            {user.password_record ? (
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[11px] text-amber-200 bg-[var(--bg-secondary)] px-2 py-0.5 rounded border border-[var(--border-subtle)]">
+                                  {pwShown ? user.password_record : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => togglePwVisibility(user.id)}
+                                  title={pwShown ? 'Hide password' : 'Show password'}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-white"
+                                >
+                                  {pwShown ? <EyeOff size={12} /> : <Eye size={12} />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(user.password_record, 'Password')}
+                                  title="Copy password"
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-white"
+                                >
+                                  <Copy size={11} />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(user)}
+                                className="text-[10px] text-[var(--text-muted)] hover:text-indigo-300 underline decoration-dotted"
+                              >
+                                Set / record
+                              </button>
+                            )}
+                          </td>
+                        )}
+
+                        {/* Created Date */}
+                        <td className="p-3 font-mono text-[11px] text-[var(--text-primary)] whitespace-nowrap">
+                          {user.created_date}
+                        </td>
+
+                        {/* Created Time */}
+                        <td className="p-3 font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                          {user.created_time}
+                        </td>
+
+                        {/* Plan */}
                         {canViewSubscriptions && (
                           <td className="p-3">
                             <select
@@ -685,8 +918,8 @@ export default function Users() {
                               {!PLAN_OPTIONS.some((p) => p.slug === user.plan_slug) && (
                                 <option value={user.plan_slug}>
                                   {user.plan_slug === 'none'
-                                    ? 'No plan — assign...'
-                                    : `${user.plan_name} (legacy)`}
+                                    ? 'No Plan — Assign...'
+                                    : `${user.plan_name}`}
                                 </option>
                               )}
                               {PLAN_OPTIONS.map((p) => (
@@ -698,10 +931,11 @@ export default function Users() {
                           </td>
                         )}
 
+                        {/* Expiry Date */}
                         {canViewSubscriptions && (
-                          <td className="p-3">
-                            <div className="font-mono text-[11px] text-[var(--text-primary)]">
-                              {fmtDay(user.plan_expires)}
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="font-mono text-[11px] text-[var(--text-primary)] font-semibold">
+                              {user.plan_expires ? formatISTDate(user.plan_expires) : '—'}
                             </div>
                             <div
                               className={`text-[9px] font-bold uppercase mt-0.5 ${
@@ -714,11 +948,14 @@ export default function Users() {
                             >
                               {planRunning
                                 ? `${user.plan_days}d left · ${user.plan_status}`
+                                : user.plan_status === 'none'
+                                ? 'No active plan'
                                 : user.plan_status}
                             </div>
                           </td>
                         )}
 
+                        {/* Access Status */}
                         <td className="p-3">
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
@@ -733,44 +970,51 @@ export default function Users() {
                           </span>
                         </td>
 
-                        <td className="p-3 font-mono text-[11px]">{fmtDay(user.created_at)}</td>
+                        {/* Actions */}
+                        <td className="p-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(user)}
+                              title="Edit details, mobile, password, or plan"
+                              className="p-1.5 rounded-md bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white hover:border-[var(--accent-indigo)] transition-colors"
+                            >
+                              <Pencil size={12} />
+                            </button>
 
-                        <td className="p-3 text-right">
-                          {isSuper ? (
-                            <span className="text-[10px] text-[var(--text-muted)]">Protected</span>
-                          ) : user.status === 'pending' ? (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleApproveUser(user)}
-                              className="text-[10px] font-bold px-2.5 py-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-500 transition-colors disabled:opacity-50"
-                            >
-                              {isBusy ? 'Saving...' : 'Approve Access'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleToggleStatus(user)}
-                              className={`text-[10px] font-bold px-2.5 py-1 rounded-md border transition-colors disabled:opacity-50 ${
-                                user.status === 'active'
-                                  ? 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-rose-400 hover:border-rose-500/40'
-                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-                              }`}
-                            >
-                              {isBusy ? 'Saving...' : user.status === 'active' ? 'Suspend' : 'Reactivate'}
-                            </button>
-                          )}
+                            {isSuper ? (
+                              <span className="text-[10px] text-[var(--text-muted)] px-1">Protected</span>
+                            ) : user.status === 'pending' ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleApproveUser(user)}
+                                className="text-[10px] font-bold px-2.5 py-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-500 transition-colors disabled:opacity-50"
+                              >
+                                {isBusy ? 'Saving...' : 'Approve'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleToggleStatus(user)}
+                                className={`text-[10px] font-bold px-2.5 py-1 rounded-md border transition-colors disabled:opacity-50 ${
+                                  user.status === 'active'
+                                    ? 'bg-[var(--bg-secondary)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-rose-400 hover:border-rose-500/40'
+                                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
+                                }`}
+                              >
+                                {isBusy ? 'Saving...' : user.status === 'active' ? 'Suspend' : 'Reactivate'}
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     )
                   })
                 ) : (
                   <tr>
-                    <td
-                      colSpan={canViewSubscriptions ? 7 : 5}
-                      className="p-8 text-center text-[var(--text-muted)]"
-                    >
+                    <td colSpan={11} className="p-8 text-center text-[var(--text-muted)]">
                       No users found matching your filters.
                     </td>
                   </tr>
@@ -809,7 +1053,7 @@ export default function Users() {
         )}
       </div>
 
-      {/* Add Member Modal (creates real Supabase Auth user + profile) */}
+      {/* Add Member Modal */}
       <AnimatePresence>
         {showAddModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
@@ -817,13 +1061,13 @@ export default function Users() {
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              className="w-full max-w-md rounded-2xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] shadow-2xl"
+              className="w-full max-w-md rounded-2xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] shadow-2xl max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
                 <div className="flex items-center gap-2">
                   <UserPlus size={18} className="text-[var(--accent-indigo)]" />
                   <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                    Add New Platform Member
+                    Add / Activate Platform Member
                   </h3>
                 </div>
                 <button
@@ -836,20 +1080,35 @@ export default function Users() {
               </div>
 
               <form onSubmit={handleCreateUser} className="space-y-3.5 pt-4">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[var(--text-primary)]">Full Name</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Ramesh Kumar"
-                    value={newUser.fullName}
-                    onChange={(e) => setNewUser({ ...newUser, fullName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Ramesh Kumar"
+                      value={newUser.fullName}
+                      onChange={(e) => setNewUser({ ...newUser, fullName: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1">
+                      <Phone size={11} /> Mobile Number
+                    </label>
+                    <input
+                      type="tel"
+                      placeholder="+91 98765 43210"
+                      value={newUser.phone}
+                      onChange={(e) => setNewUser({ ...newUser, phone: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[var(--text-primary)]">Email Address</label>
+                  <label className="text-xs font-semibold text-[var(--text-primary)]">Email Address *</label>
                   <input
                     type="email"
                     required
@@ -863,15 +1122,24 @@ export default function Users() {
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-semibold text-[var(--text-primary)]">
-                      Temporary Password
+                      Login Password *
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setNewUser({ ...newUser, password: generateTempPassword() })}
-                      className="text-[10px] font-semibold text-[var(--accent-indigo)] hover:underline flex items-center gap-1"
-                    >
-                      <KeyRound size={11} /> Generate Strong
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => copyText(newUser.password, 'Password')}
+                        className="text-[10px] font-semibold text-emerald-400 hover:underline flex items-center gap-1"
+                      >
+                        <Copy size={11} /> Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewUser({ ...newUser, password: generateTempPassword() })}
+                        className="text-[10px] font-semibold text-[var(--accent-indigo)] hover:underline flex items-center gap-1"
+                      >
+                        <KeyRound size={11} /> Regenerate
+                      </button>
+                    </div>
                   </div>
                   <div className="relative">
                     <input
@@ -915,19 +1183,19 @@ export default function Users() {
                   {canViewSubscriptions && (
                     <div className="space-y-1">
                       <label className="text-xs font-semibold text-[var(--text-primary)]">
-                        Initial Plan (Optional)
+                        Subscription Plan
                       </label>
                       <select
                         value={newUser.plan}
                         onChange={(e) => setNewUser({ ...newUser, plan: e.target.value })}
                         className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
                       >
-                        <option value="none">No plan yet</option>
                         {PLAN_OPTIONS.map((p) => (
                           <option key={p.slug} value={p.slug}>
                             {p.label}
                           </option>
                         ))}
+                        <option value="none">No plan yet</option>
                       </select>
                     </div>
                   )}
@@ -941,7 +1209,7 @@ export default function Users() {
                     className="h-4 w-4 accent-indigo-600"
                   />
                   <span className="text-xs text-[var(--text-secondary)]">
-                    Grant immediate login access (skip pending approval)
+                    Grant immediate login access (Active)
                   </span>
                 </label>
 
@@ -959,7 +1227,171 @@ export default function Users() {
                     className="px-4 py-2 rounded-lg text-xs font-bold bg-[var(--accent-indigo)] text-white hover:brightness-110 flex items-center gap-1.5 disabled:opacity-60"
                   >
                     {creatingUser ? <Loader2 size={13} className="animate-spin" /> : null}
-                    <span>{creatingUser ? 'Creating...' : 'Create Account'}</span>
+                    <span>{creatingUser ? 'Saving...' : 'Create & Activate'}</span>
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Edit Member Modal */}
+      <AnimatePresence>
+        {editTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-md rounded-2xl border p-6 bg-[var(--bg-secondary)] border-[var(--border-subtle)] shadow-2xl max-h-[90vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
+                <div className="flex items-center gap-2">
+                  <Pencil size={16} className="text-[var(--accent-indigo)]" />
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                    Edit Member Details
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditTarget(null)}
+                  className="text-[var(--text-muted)] hover:text-white"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEdit} className="space-y-3.5 pt-4">
+                <div className="p-2.5 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-muted)]">
+                  {editTarget.email} &middot; Joined {editTarget.created_date} ({editTarget.created_time})
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editForm.fullName}
+                      onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">Mobile Number</label>
+                    <input
+                      type="tel"
+                      placeholder="+91 98765 43210"
+                      value={editForm.phone}
+                      onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
+                    />
+                  </div>
+                </div>
+
+                {hasAdminAccess && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-[var(--text-primary)]">
+                        Password Record / Reset
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setEditForm({ ...editForm, newPassword: generateTempPassword() })}
+                        className="text-[10px] font-semibold text-[var(--accent-indigo)] hover:underline flex items-center gap-1"
+                      >
+                        <KeyRound size={11} /> Generate New
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showEditPw ? 'text' : 'password'}
+                        placeholder="Enter or record member password"
+                        value={editForm.newPassword}
+                        onChange={(e) => setEditForm({ ...editForm, newPassword: e.target.value })}
+                        className="w-full pl-3 pr-9 py-2 rounded-lg border text-xs font-mono outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowEditPw(!showEditPw)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-white"
+                      >
+                        {showEditPw ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">Role</label>
+                    <select
+                      value={editForm.role}
+                      disabled={editTarget.role === 'super_admin'}
+                      onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    >
+                      {editTarget.role === 'super_admin' && (
+                        <option value="super_admin">Super Admin</option>
+                      )}
+                      <option value="user">Subscriber</option>
+                      <option value="editor">Chart Editor</option>
+                      {hasAdminAccess && <option value="admin">Admin</option>}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">Access Status</label>
+                    <select
+                      value={editForm.status}
+                      disabled={editTarget.role === 'super_admin'}
+                      onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    >
+                      <option value="active">Active</option>
+                      <option value="pending">Pending</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+                  </div>
+                </div>
+
+                {canViewSubscriptions && (
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">
+                      Update / Renew Plan (Current: {editTarget.plan_name})
+                    </label>
+                    <select
+                      value={editForm.plan}
+                      onChange={(e) => setEditForm({ ...editForm, plan: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    >
+                      <option value="keep">Keep current plan unchanged</option>
+                      {PLAN_OPTIONS.map((p) => (
+                        <option key={p.slug} value={p.slug}>
+                          Assign {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditTarget(null)}
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEdit}
+                    className="px-4 py-2 rounded-lg text-xs font-bold bg-[var(--accent-indigo)] text-white hover:brightness-110 flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {savingEdit ? <Loader2 size={13} className="animate-spin" /> : null}
+                    <span>{savingEdit ? 'Saving...' : 'Save Changes'}</span>
                   </button>
                 </div>
               </form>
