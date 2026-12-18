@@ -202,6 +202,8 @@ export interface PaymentRow {
   status: string
   subscription_id: string | null
   recorded_by?: string | null
+  /** Private screenshot in the payment-proofs bucket. */
+  proof_path?: string | null
   paid_at: string | null
   created_at: string
   metadata: {
@@ -216,7 +218,13 @@ export interface PaymentRow {
     rejected_at?: string
     rejection_reason?: string
   } | null
-  profiles?: { full_name: string | null; email: string | null } | null
+  profiles?: PaymentCustomer | null
+}
+
+export interface PaymentCustomer {
+  full_name: string | null
+  email: string | null
+  phone: string | null
 }
 
 /** Internal shape of a subscriptions row joined with its plan. */
@@ -269,7 +277,7 @@ export const subscriptionService = {
         .order('sort_order', { ascending: true })
 
       if (!error && data && data.length > 0) {
-        return data as SubscriptionPlan[]
+        return (data as SubscriptionPlan[]).map((p) => ({ ...p, price: Number(p.price) }))
       }
       // Return standard compliance products
       return COMPLIANCE_PLANS
@@ -356,33 +364,6 @@ export const subscriptionService = {
       has_no_plan: true,
       notes: null,
     }
-  },
-
-  /** Subscriber says "I have paid" for a plan - creates a PENDING request the admin confirms. */
-  async requestPlanActivation(plan: SubscriptionPlan, method: string, reference: string, note: string) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser()
-    if (!user) throw new Error('You must be signed in.')
-
-    const { error } = await supabase.from('payments').insert({
-      user_id: user.id,
-      provider: 'manual',
-      amount: plan.price,
-      currency: 'INR',
-      status: 'created',
-      metadata: {
-        plan_id: plan.id,
-        plan_slug: plan.slug,
-        plan_name: plan.name,
-        method,
-        reference: reference || null,
-        note: note || null,
-        requested_at: new Date().toISOString(),
-      },
-    })
-
-    if (error) throw new Error(error.message)
   },
 
   /** The subscriber's own activation requests ("I have paid" submissions). */
@@ -613,6 +594,14 @@ export const subscriptionService = {
       if (payError) throw new Error(payError.message)
     }
 
+    // A granted plan also unlocks an account still waiting for approval
+    const { error: unlockError } = await supabase
+      .from('profiles')
+      .update({ status: 'active' })
+      .eq('id', opts.userId)
+      .eq('status', 'pending')
+    if (unlockError) throw new Error(unlockError.message)
+
     await notifyUser(
       opts.userId,
       status === 'trialing' ? 'Free Trial Activated' : 'Subscription Activated',
@@ -724,12 +713,12 @@ export const subscriptionService = {
       const userIds = Array.from(new Set(rows.map((r) => r.user_id).filter(Boolean)))
       const { data: profs } = await supabase
         .from('profiles')
-        .select('id, full_name, email')
+        .select('id, full_name, email, phone')
         .in('id', userIds)
 
-      const profMap = new Map<string, { full_name: string | null; email: string | null }>()
-      for (const p of (profs || []) as Array<{ id: string; full_name: string | null; email: string | null }>) {
-        profMap.set(p.id, { full_name: p.full_name, email: p.email })
+      const profMap = new Map<string, PaymentCustomer>()
+      for (const p of (profs || []) as Array<PaymentCustomer & { id: string }>) {
+        profMap.set(p.id, { full_name: p.full_name, email: p.email, phone: p.phone })
       }
 
       return rows.map((r) => ({

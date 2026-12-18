@@ -77,6 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isRecovery, setIsRecovery] = useState(false)
 
   const fetchSeqRef = useRef(0)
+  const currentUserIdRef = useRef<string | null>(null)
 
   const fetchProfile = useCallback(async (authUser: User): Promise<Profile | null> => {
     const seq = ++fetchSeqRef.current
@@ -275,16 +276,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(nextSession?.user ?? null)
 
       if (nextSession?.user) {
-        if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        const authUser = nextSession.user
+        // Supabase repeats SIGNED_IN whenever the tab regains focus. Only a different
+        // user needs the loader; otherwise it would wipe forms the user is filling in.
+        if (event === 'SIGNED_IN' && currentUserIdRef.current !== authUser.id) {
           setLoading(true)
         }
-        const authUser = nextSession.user
+        currentUserIdRef.current = authUser.id
         setTimeout(() => {
           if (mounted) {
             void fetchProfile(authUser)
           }
         }, 0)
       } else {
+        currentUserIdRef.current = null
         fetchSeqRef.current += 1
         setProfile(null)
         setIsRecovery(false)
