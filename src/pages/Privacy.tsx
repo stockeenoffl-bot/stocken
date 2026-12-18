@@ -214,7 +214,7 @@ export default function Privacy() {
               </h2>
               <div className="space-y-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <p>
-                  Subscription fees are collected manually by our team via UPI or direct bank transfer. We never ask for and never see your card numbers, CVVs, or net banking credentials on this website.
+                  Subscription fees are collected manually by our team via UPI or direct bank transfer. We never ask for and never see your card numbers, CVVs, or net banking credentials on this website. To verify a payment we store the transaction ID (UTR) and payment screenshot you send us; only our billing team can open them.
                 </p>
                 <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 space-y-1.5">
                   <p className="font-bold text-emerald-300">No Card Data Is Ever Collected</p>

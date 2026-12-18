@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
-import { MANUAL_PAYMENT } from '@/services/subscriptionService'
-import { Clock, Loader2, LogOut, MessageCircle, RefreshCw, ShieldAlert } from 'lucide-react'
+import { MANUAL_PAYMENT, subscriptionService } from '@/services/subscriptionService'
+import PaymentPanel from '@/components/billing/PaymentPanel'
+import { CreditCard, Loader2, LogOut, MessageCircle, RefreshCw, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 
 function FullScreenLoader() {
@@ -17,6 +18,13 @@ function FullScreenLoader() {
 function AccountStatusGate() {
   const { profile, user, isPending, signOut, refreshProfile } = useAuth()
   const [checking, setChecking] = useState(false)
+
+  // Open the portal by itself once the payment is approved
+  useEffect(() => {
+    if (!isPending) return
+    const t = setInterval(() => void refreshProfile(), 20000)
+    return () => clearInterval(t)
+  }, [isPending, refreshProfile])
 
   const handleCheckStatus = async () => {
     setChecking(true)
@@ -40,21 +48,22 @@ function AccountStatusGate() {
         <div
           className={`w-14 h-14 rounded-2xl mx-auto mb-4 flex items-center justify-center border ${
             isPending
-              ? 'bg-amber-500/10 border-amber-500/25 text-amber-400'
+              ? 'bg-indigo-500/10 border-indigo-500/25 text-indigo-300'
               : 'bg-rose-500/10 border-rose-500/25 text-rose-400'
           }`}
         >
-          {isPending ? <Clock size={28} /> : <ShieldAlert size={28} />}
+          {isPending ? <CreditCard size={28} /> : <ShieldAlert size={28} />}
         </div>
 
         <h1 className="text-xl font-bold text-[var(--text-primary)]">
-          {isPending ? 'Pending Admin Approval' : 'Account Access Restricted'}
+          {isPending ? 'Activate your plan' : 'Account Access Restricted'}
         </h1>
 
         <p className="text-xs text-[var(--text-secondary)] mt-2.5 leading-relaxed">
           {isPending ? (
             <>
-              Your account (<span className="font-mono text-[var(--text-primary)]">{profile?.email || user?.email}</span>) has been created, but an administrator must grant access before you can enter the Zonal Edge portal.
+              Signed in as <span className="font-mono text-[var(--text-primary)]">{profile?.email || user?.email}</span>.
+              Pay by UPI and send us the details. Your account opens once we confirm the payment.
             </>
           ) : (
             <>
@@ -64,13 +73,19 @@ function AccountStatusGate() {
           )}
         </p>
 
+        {isPending && (
+          <div className="mt-6">
+            <PaymentPanel />
+          </div>
+        )}
+
         <div className="mt-6 space-y-2.5">
           {isPending && (
             <button
               type="button"
               onClick={handleCheckStatus}
               disabled={checking}
-              className="w-full py-2.5 px-4 rounded-lg bg-[var(--accent-indigo)] text-white text-xs font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+              className="w-full py-2.5 px-4 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
             >
               <RefreshCw size={14} className={checking ? 'animate-spin' : ''} />
               {checking ? 'Checking Approval Status...' : 'Check Approval Status'}
@@ -127,20 +142,45 @@ export function AdminOnlyRoute() {
   return <Outlet />
 }
 
+/**
+ * True when the member had a plan and it has ended. The database enforces the same
+ * rule (has_active_access); this only decides which page to show.
+ */
+function usePlanLapsed(enabled: boolean, pathname: string) {
+  const [lapsed, setLapsed] = useState<boolean | null>(null)
+
+  const check = useCallback(async () => {
+    const sub = await subscriptionService.getMySubscription()
+    setLapsed(sub?.effective_status === 'expired' || sub?.effective_status === 'cancelled')
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+    void check()
+    const t = setInterval(() => void check(), 60000)
+    return () => clearInterval(t)
+  }, [enabled, check, pathname])
+
+  return enabled ? lapsed : false
+}
+
 export function ClientRoute() {
-  const { session, loading, isRecovery, isApproved } = useAuth()
+  const { session, loading, isRecovery, isApproved, hasEditorAccess } = useAuth()
   const location = useLocation()
+  const lapsed = usePlanLapsed(Boolean(session && isApproved && !hasEditorAccess), location.pathname)
 
   if (loading) return <FullScreenLoader />
   if (isRecovery) return <Navigate to="/reset-password" replace />
   if (!session) return <Navigate to="/login" state={{ from: location }} replace />
   if (!isApproved) return <AccountStatusGate />
+  if (lapsed === null) return <FullScreenLoader />
+  if (lapsed && location.pathname !== '/app/subscription') return <Navigate to="/app/subscription" replace />
 
   return <Outlet />
 }
 
 export function PublicRoute() {
-  const { session, initialLoading, loading, isRecovery, isApproved, hasEditorAccess } = useAuth()
+  const { session, initialLoading, loading, isRecovery, isApproved, isPending, hasEditorAccess } = useAuth()
 
   // Only show full-screen loader on first app boot — NEVER unmount <Login /> during active form submission!
   if (initialLoading) return <FullScreenLoader />
@@ -149,6 +189,8 @@ export function PublicRoute() {
   if (!loading && session && isApproved) {
     return <Navigate to={hasEditorAccess ? '/dashboard' : '/app'} replace />
   }
+  // New members go to the payment step, which ClientRoute shows until they are approved
+  if (!loading && session && isPending) return <Navigate to="/app" replace />
 
   return <Outlet />
 }

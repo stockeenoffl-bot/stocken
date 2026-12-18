@@ -9,6 +9,10 @@
       "destination": "/api/admin-users"
     },
     {
+      "source": "/api/payment-alert",
+      "destination": "/api/payment-alert"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

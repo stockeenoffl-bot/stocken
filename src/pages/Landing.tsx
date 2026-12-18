@@ -673,19 +673,21 @@ export default function Landing() {
 
               <div>
                 <button
-                  // onClick={() => navigate('/register')}
-                  className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
-                  style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}
+                  onClick={() => navigate('/register?plan=quarterly')}
+                  className="w-full py-2.5 rounded-xl text-xs font-bold text-white transition-all hover:brightness-110"
+                  style={{ backgroundColor: 'var(--accent-indigo)' }}
                 >
-                  <a
-                    href="https://wa.me/916383606125"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
-                    style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}>
-                    Whatsapp us
-                  </a>
+                  Join now
                 </button>
+                <a
+                  href="https://wa.me/916383606125"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block text-center text-[11px] mt-2 hover:underline"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Questions? WhatsApp us
+                </a>
                 <p className="text-[10px] text-center mt-2" style={{ color: 'var(--text-muted)' }}>
                   Save ₹3,500 - 3 month
                 </p>
@@ -730,18 +732,21 @@ export default function Landing() {
 
               <div>
                 <button
-                  // onClick={() => navigate('/register')}
-                  className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
-                  style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}>
-                  <a
-                    href="https://wa.me/916383606125"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-2.5 rounded-xl text-xs font-bold transition-all hover:brightness-110"
-                    style={{ backgroundColor: 'var(--bg-tertiary)', color: '#fff', border: '1px solid var(--border-subtle)' }}>
-                    Whatsapp us
-                  </a>
+                  onClick={() => navigate('/register?plan=annual')}
+                  className="w-full py-2.5 rounded-xl text-xs font-bold text-white transition-all hover:brightness-110"
+                  style={{ backgroundColor: 'var(--accent-indigo)' }}
+                >
+                  Join now
                 </button>
+                <a
+                  href="https://wa.me/916383606125"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block text-center text-[11px] mt-2 hover:underline"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Questions? WhatsApp us
+                </a>
                 <p className="text-[10px] text-center mt-2" style={{ color: 'var(--text-muted)' }}>
                   Save ₹13,000 annually
                 </p>

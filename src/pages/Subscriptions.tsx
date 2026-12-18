@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   CheckCircle2,
@@ -19,6 +19,8 @@ import {
   Send,
   Download,
   FileText,
+  Image as ImageIcon,
+  MessageCircle,
 } from 'lucide-react'
 import { userService, formatISTDate, formatISTTime } from '@/services/userService'
 import { exportUsersToCSV, exportUsersToPDF } from '@/lib/exportUsers'
@@ -34,6 +36,9 @@ import {
   type AdminSubscriber,
   type PaymentRow,
 } from '@/services/subscriptionService'
+import { paymentService, whatsappLink } from '@/services/paymentService'
+import PaymentPanel from '@/components/billing/PaymentPanel'
+import PaymentSettingsForm from '@/components/billing/PaymentSettingsForm'
 import { useAuth } from '@/contexts/AuthContext'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
@@ -86,8 +91,6 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
 
   // "I have paid" request modal
   const [requestPlan, setRequestPlan] = useState<SubscriptionPlan | null>(null)
-  const [requestForm, setRequestForm] = useState({ method: 'UPI', reference: '', note: '' })
-  const [submittingRequest, setSubmittingRequest] = useState(false)
 
   // ---------------------------------------------------------------- ADMIN STATE
   const [activeSubTab, setActiveSubTab] = useState('subscribers')
@@ -117,6 +120,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
   const [rejectReason, setRejectReason] = useState('')
   const [rejecting, setRejecting] = useState(false)
   const [extendingId, setExtendingId] = useState<string | null>(null)
+  const [approvingId, setApprovingId] = useState<string | null>(null)
+  const [justApproved, setJustApproved] = useState<{ name: string; until: string; link: string | null } | null>(null)
 
   // Coupon Management State (unchanged)
   const [coupons, setCoupons] = useState([
@@ -193,49 +198,79 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
     }
   }, [isClient, hasAdminAccess])
 
+  // A waiting customer sees the new plan without reloading
+  const hasWaitingRequest = myRequests.some((r) => r.status === 'created')
+  useEffect(() => {
+    if (!isClient || !hasWaitingRequest) return
+    const t = setInterval(() => void loadClientData(), 20000)
+    return () => clearInterval(t)
+  }, [isClient, hasWaitingRequest])
+
+  // Keep the request queue fresh while the page is open
+  const refreshPayments = useCallback(async () => {
+    const rows = await subscriptionService.getAdminPayments()
+    if (rows.length) setAdminPayments(rows)
+  }, [])
+
+  useEffect(() => {
+    if (isClient || !hasAdminAccess) return
+    const t = setInterval(() => void refreshPayments(), 30000)
+    return () => clearInterval(t)
+  }, [isClient, hasAdminAccess, refreshPayments])
+
   // ---------------------------------------------------------------- CLIENT HANDLERS
   const openRequestModal = (plan: SubscriptionPlan) => {
-    // Already running this plan?
-    if (activeLike(mySubscription?.effective_status) && mySubscription?.plan_slug === plan.slug) {
-      toast.info('This is already your current active plan.')
-      return
-    }
     // Duplicate pending request for the same plan?
     const pendingDuplicate = myRequests.some(
-      (r) => r.status === 'created' && r.metadata?.plan_slug === plan.slug
+      (r) => r.status === 'created'
     )
     if (pendingDuplicate) {
-      toast.info('You already have a pending activation request for this plan. Our team will verify it shortly.')
+      toast.info('We are still checking your last payment. Your plan starts as soon as it is confirmed.')
       return
     }
     setRequestPlan(plan)
-    setRequestForm({ method: 'UPI', reference: '', note: '' })
-  }
-
-  const handleRequestActivation = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!requestPlan) return
-    setSubmittingRequest(true)
-    try {
-      await subscriptionService.requestPlanActivation(
-        requestPlan,
-        requestForm.method,
-        requestForm.reference,
-        requestForm.note
-      )
-      toast.success(
-        'Activation request sent! Our team will verify your payment and activate your plan shortly.'
-      )
-      setRequestPlan(null)
-      await loadClientData()
-    } catch (err) {
-      toast.error(errMsg(err) || 'Failed to send activation request')
-    } finally {
-      setSubmittingRequest(false)
-    }
   }
 
   // ---------------------------------------------------------------- ADMIN HANDLERS
+  const welcomeLink = (p: PaymentRow, until: string) =>
+    whatsappLink(
+      p.profiles?.phone,
+      `Hi ${p.profiles?.full_name || ''}, welcome to Zonal Edge! Your ${p.metadata?.plan_name || 'plan'} is active until ${fmtDate(until)}. Sign in with ${p.profiles?.email} at ${window.location.origin}/login`
+    )
+
+  const handleApprove = async (request: PaymentRow) => {
+    setApprovingId(request.id)
+    try {
+      const until = await paymentService.approve(request.id)
+      const name = request.profiles?.full_name || request.profiles?.email || 'Subscriber'
+      toast.success(`${name} is active until ${fmtDate(until)}.`)
+      setJustApproved({ name, until, link: welcomeLink(request, until) })
+      await loadAdminData()
+    } catch (err) {
+      toast.error(errMsg(err))
+      await refreshPayments()
+    } finally {
+      setApprovingId(null)
+    }
+  }
+
+  const handleViewProof = async (path: string) => {
+    // Open the tab right away: browsers block pop-ups opened after a network call
+    const tab = window.open('', '_blank')
+    try {
+      const url = await paymentService.getProofUrl(path)
+      if (tab) {
+        tab.opener = null
+        tab.location.href = url
+      } else {
+        toast.error('Allow pop-ups to view the screenshot.')
+      }
+    } catch (err) {
+      tab?.close()
+      toast.error('Could not open the screenshot: ' + errMsg(err))
+    }
+  }
+
   const planPrice = (slug: string) => plans.find((p) => p.slug === slug)?.price ?? 0
 
   const openGrantModal = (user?: AdminSubscriber | null, request?: PaymentRow | null) => {
@@ -245,7 +280,11 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
         userId: request.user_id,
         userName: request.profiles?.full_name || request.profiles?.email || 'Subscriber',
         planSlug: request.metadata?.plan_slug || 'quarterly',
-        startMode: 'today',
+        startMode: activeLike(
+          subscribers.find((s) => s.user_id === request.user_id)?.subscription?.effective_status
+        )
+          ? 'extend'
+          : 'today',
         amount: String(request.amount ?? planPrice(request.metadata?.plan_slug || 'quarterly')),
         method: request.metadata?.method || 'UPI',
         reference: request.metadata?.reference || '',
@@ -536,9 +575,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <HandCoins size={16} className="text-indigo-400 shrink-0 mt-0.5" />
                   <div>
                     <strong className="text-white block font-semibold mb-0.5">No active plan yet</strong>
-                    You don't have an active subscription. Chat with our team on WhatsApp to purchase the Quarterly
-                    (₹1,499 / 3 months) or Annual (₹4,999 / 12 months) plan — payment is collected manually and your
-                    plan is activated by our team after verification.
+                    You don't have an active subscription. Choose a plan below, pay by UPI and send us the
+                    UTR number. We activate it after checking the payment.
                   </div>
                 </div>
               )}
@@ -567,24 +605,24 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
         >
           <div className="flex items-center gap-2 text-emerald-400 font-bold uppercase tracking-wider">
             <HandCoins size={15} />
-            <span>How to pay (Manual Payment)</span>
+            <span>How to pay</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {[
               {
                 n: 1,
-                title: 'Chat with us on WhatsApp',
-                body: 'Message our team — we share the payment details with you there and you transfer the plan fee.',
+                title: 'Pay by UPI',
+                body: 'Choose a plan below and scan the QR code with any UPI app.',
               },
               {
                 n: 2,
-                title: 'Request activation',
-                body: 'Click "I Have Paid" on your chosen plan below and enter your transaction reference.',
+                title: 'Send the details',
+                body: 'Enter the UTR number and attach your payment screenshot.',
               },
               {
                 n: 3,
                 title: 'We verify & activate',
-                body: 'Our team verifies your payment and your plan goes live, usually within a few hours.',
+                body: 'We check the payment and your plan goes live. Renewing early adds to your current expiry.',
               },
             ].map((step) => (
               <div key={step.n} className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)]">
@@ -716,19 +754,16 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                   <div>
                     <button
                       onClick={() => openRequestModal(plan)}
-                      disabled={isCurrent}
                       className={`w-full py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-                        isCurrent
-                          ? 'bg-[var(--bg-tertiary)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-default'
-                          : plan.slug === 'annual'
+                        plan.slug === 'annual'
                           ? 'bg-[var(--accent-indigo)] text-white hover:brightness-110 shadow-md'
                           : 'bg-[var(--bg-tertiary)] text-white border border-[var(--border-subtle)] hover:border-[var(--accent-indigo)]'
                       } disabled:opacity-60`}
                     >
-                      {isCurrent ? 'Current Active Plan' : 'I Have Paid — Request Activation'}
+                      {isCurrent ? 'Renew this plan' : isActive ? 'Switch to this plan' : 'Pay & activate'}
                     </button>
                     <p className="text-[9px] text-center text-[var(--text-muted)] mt-1.5">
-                      Pay manually · Team activates after verification
+                      Pay by UPI · We activate it after checking the payment
                     </p>
                   </div>
                 </div>
@@ -786,77 +821,17 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               >
                 <div className="flex items-center gap-2 text-emerald-400">
                   <HandCoins size={20} />
-                  <h3 className="text-base font-bold text-white">Request Activation — {requestPlan.name}</h3>
+                  <h3 className="text-base font-bold text-white">Pay for {requestPlan.name}</h3>
                 </div>
 
-                <div className="text-xs text-[var(--text-secondary)] leading-relaxed space-y-2">
-                  <p className="p-3 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px]">
-                    <strong>Amount to transfer:</strong> ₹{requestPlan.price.toLocaleString('en-IN')} ({requestPlan.billing_interval})
-                    — transfer to the UPI / bank details our team shared with you. After transferring, submit this form and
-                    our team will verify and activate your plan.
-                  </p>
-                </div>
-
-                <form onSubmit={handleRequestActivation} className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[var(--text-primary)]">Payment Method</label>
-                    <select
-                      value={requestForm.method}
-                      onChange={(e) => setRequestForm({ ...requestForm, method: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)]"
-                    >
-                      {PAYMENT_METHODS.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[var(--text-primary)]">
-                      Transaction Reference (UTR / ID) <span className="text-[var(--text-muted)] font-normal">(optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 4021XXXXXX12"
-                      value={requestForm.reference}
-                      onChange={(e) => setRequestForm({ ...requestForm, reference: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)] font-mono"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[var(--text-primary)]">
-                      Note for the team <span className="text-[var(--text-muted)] font-normal">(optional)</span>
-                    </label>
-                    <textarea
-                      rows={2}
-                      placeholder="e.g. Paid via GPay from 98XXXXXX21 at 2:30 PM"
-                      value={requestForm.note}
-                      onChange={(e) => setRequestForm({ ...requestForm, note: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border text-xs outline-none bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-primary)] focus:border-[var(--accent-indigo)] resize-none"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setRequestPlan(null)}
-                      className="px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white"
-                    >
-                      Close
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={submittingRequest}
-                      className="px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 text-white hover:bg-emerald-600 flex items-center gap-1.5"
-                    >
-                      {submittingRequest ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-                      <span>{submittingRequest ? 'Sending...' : 'Submit Request'}</span>
-                    </button>
-                  </div>
-                </form>
+                <PaymentPanel initialPlan={requestPlan.slug} onSubmitted={() => void loadClientData()} />
+                <button
+                  type="button"
+                  onClick={() => setRequestPlan(null)}
+                  className="w-full py-2 rounded-lg text-xs font-semibold bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-white"
+                >
+                  Close
+                </button>
               </motion.div>
             </div>
           )}
@@ -890,6 +865,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
       badge: pendingRequests.length,
     },
     { id: 'payments', label: 'Payments History' },
+    { id: 'payment-details', label: 'Payment Details' },
     { id: 'coupon-management', label: 'Coupon management' },
   ]
 
@@ -1158,9 +1134,30 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               <div className="pb-4 border-b border-[var(--border-subtle)]">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)]">Pending Payment Verifications</h3>
                 <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                  Subscribers who clicked "I Have Paid". Verify the money arrived, then activate their plan in one click.
+                  First check that the UTR and amount are in your bank or UPI app, because screenshots can be faked.
+                  Approve then unlocks the account and starts the plan.
                 </p>
               </div>
+
+              {justApproved && (
+                <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>{justApproved.name}</strong> is active until {fmtDate(justApproved.until)}.
+                  </span>
+                  {justApproved.link ? (
+                    <a
+                      href={justApproved.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1.5 hover:bg-emerald-700"
+                    >
+                      <MessageCircle size={13} /> Send welcome on WhatsApp
+                    </a>
+                  ) : (
+                    <span className="text-[var(--text-muted)]">No phone number saved</span>
+                  )}
+                </div>
+              )}
 
               <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
                 <table className="w-full text-left text-xs bg-[var(--bg-tertiary)] min-w-[760px]">
@@ -1183,13 +1180,24 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                               {r.profiles?.full_name || 'Subscriber'}
                             </div>
                             <div className="font-mono text-[10px] text-[var(--text-muted)]">{r.profiles?.email}</div>
+                            <div className="font-mono text-[10px] text-[var(--text-muted)]">{r.profiles?.phone}</div>
                           </td>
                           <td className="p-3 font-semibold text-[var(--text-primary)]">{r.metadata?.plan_name || '—'}</td>
                           <td className="p-3 font-mono">₹{Number(r.amount).toLocaleString('en-IN')}</td>
                           <td className="p-3">
                             <div>{r.metadata?.method || '—'}</div>
                             {r.metadata?.reference && (
-                              <div className="font-mono text-[10px] text-[var(--text-muted)]">{r.metadata.reference}</div>
+                              <div className="font-mono text-xs font-bold text-[var(--text-primary)] select-all">
+                                {r.metadata.reference}
+                              </div>
+                            )}
+                            {r.proof_path && (
+                              <button
+                                onClick={() => void handleViewProof(r.proof_path!)}
+                                className="mt-1 text-[10px] text-indigo-300 underline flex items-center gap-1"
+                              >
+                                <ImageIcon size={11} /> View screenshot
+                              </button>
                             )}
                             {r.metadata?.note && (
                               <div className="text-[10px] text-[var(--text-muted)] italic mt-0.5">{r.metadata.note}</div>
@@ -1206,11 +1214,23 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                           <td className="p-3">
                             <div className="flex items-center justify-end gap-1.5">
                               <button
-                                onClick={() => openGrantModal(null, r)}
-                                className="text-[10px] font-bold px-2.5 py-1 rounded bg-emerald-500 text-white hover:bg-emerald-600 flex items-center gap-1"
+                                onClick={() => void handleApprove(r)}
+                                disabled={approvingId !== null}
+                                className="text-xs font-bold px-3 py-1.5 rounded bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-60"
                               >
-                                <CheckCircle2 size={11} />
-                                Verify & Activate
+                                {approvingId === r.id ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <CheckCircle2 size={12} />
+                                )}
+                                Approve
+                              </button>
+                              <button
+                                onClick={() => openGrantModal(null, r)}
+                                title="Change the plan or amount before approving"
+                                className="text-[10px] font-bold px-2.5 py-1.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-subtle)] hover:text-white"
+                              >
+                                Edit & approve
                               </button>
                               <button
                                 onClick={() => setRejectTarget(r)}
@@ -1226,7 +1246,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                     ) : (
                       <tr>
                         <td colSpan={6} className="p-6 text-center text-[var(--text-muted)]">
-                          No pending activation requests. Subscribers who click "I Have Paid" will appear here.
+                          No payments waiting. New ones appear here automatically.
                         </td>
                       </tr>
                     )}
@@ -1302,6 +1322,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
               </div>
             </div>
           )}
+
+          {activeSubTab === 'payment-details' && <PaymentSettingsForm />}
 
           {/* -------------------------------------------------------- COUPON MANAGEMENT */}
           {activeSubTab === 'coupon-management' && (

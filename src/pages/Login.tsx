@@ -23,10 +23,10 @@ type LoginNotice =
 
 function formatAuthError(message: string): string {
   if (/invalid login credentials/i.test(message)) {
-    return 'Account not accepted or invalid credentials. Please contact the administrator for access, or sign in with an approved email address.'
+    return 'Wrong email or password. Please try again, or create an account if you are new.'
   }
   if (/email not confirmed/i.test(message)) {
-    return 'This account has not been activated yet. Please contact the administrator or use an approved email.'
+    return 'Please open the confirmation link we sent to your email, then sign in.'
   }
   if (/too many requests/i.test(message)) {
     return 'Too many login attempts. Please wait a minute and try again.'
@@ -88,7 +88,13 @@ export default function Login() {
         return
       }
 
-      // Block anyone who was NOT explicitly granted active access by Admin
+      // New members finish paying (or wait for approval) at /app
+      if (status === 'pending') {
+        navigate('/app', { replace: true })
+        return
+      }
+
+      // Block suspended / banned / inactive accounts
       if (status !== 'active') {
         await supabase.auth.signOut()
         setNotice({
@@ -135,7 +141,7 @@ export default function Login() {
           </Link>
           <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">Member Sign In</h1>
           <p className="text-xs text-[var(--text-muted)] mt-1.5">
-            Sign in with the credentials provided by your administrator
+            Sign in with your email and password
           </p>
         </div>
 
@@ -144,7 +150,7 @@ export default function Login() {
             <div className="flex items-start gap-2.5">
               <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-400" />
               <div className="space-y-1">
-                <p className="font-bold text-rose-300">Access Not Accepted</p>
+                <p className="font-bold text-rose-300">Could not sign in</p>
                 <p className="leading-relaxed text-[var(--text-secondary)]">{notice.message}</p>
               </div>
             </div>
@@ -155,7 +161,7 @@ export default function Login() {
               className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 hover:underline pl-6"
             >
               <MessageCircle size={13} />
-              Contact Admin on WhatsApp for Access
+              Get help on WhatsApp
             </a>
           </div>
         )}
@@ -276,7 +282,10 @@ export default function Login() {
 
         <div className="mt-6 p-3.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-center space-y-1.5">
           <p className="text-[11px] text-[var(--text-secondary)]">
-            New accounts are created directly by the Zonal Edge administrator.
+            New to Zonal Edge?{' '}
+            <Link to="/register" className="font-semibold text-indigo-300 underline">
+              Create an account
+            </Link>
           </p>
           <a
             href={MANUAL_PAYMENT.whatsappUrl}
@@ -285,7 +294,7 @@ export default function Login() {
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline"
           >
             <MessageCircle size={13} />
-            Contact Admin on WhatsApp for Access
+            Get help on WhatsApp
           </a>
         </div>
 

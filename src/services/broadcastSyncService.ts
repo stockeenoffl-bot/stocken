@@ -109,6 +109,12 @@ class BroadcastSyncService {
       console.warn('[LiveSync] Realtime unavailable, using polling only', e)
     }
 
+    // Published data is members-only, so reload it when someone signs in or out.
+    // Deferred: Supabase calls must not run inside this callback.
+    supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') setTimeout(() => void this.refresh(), 0)
+    })
+
     this.pollTimer = setInterval(() => void this.refresh(), 15000)
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) void this.refresh()
@@ -156,7 +162,13 @@ class BroadcastSyncService {
         seen.add(row.key)
         if (this.applyRow(row, false)) changed = true
       }
-      // Rows deleted server side (e.g. alert cleared)
+      // Rows deleted server side, or no longer readable (signed out / plan ended)
+      for (const name of Object.keys(this.markets)) {
+        if (!seen.has(marketKey(name))) {
+          delete this.markets[name]
+          changed = true
+        }
+      }
       if (!seen.has(ALERT_KEY) && this.alert) {
         this.alert = null
         changed = true
