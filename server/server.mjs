@@ -1244,6 +1244,268 @@ async function getOptionChain(market, expiry, interval = 25) {
 }
 
 // ---------------------------------------------------------------------------
+// OI change monitor (same table as the fib-swing dashboard's oi.py)
+// ---------------------------------------------------------------------------
+// Alice Blue's history API has no OI, but its option chain gives every strike's
+// current OI and previous-day OI (pdoi). So the gateway records the chain every
+// 5 minutes during market hours (on disk, for everyone, even with no viewer),
+// and builds the change table from those snapshots.
+const OI_RECORD_MARKETS = ['NIFTY50', 'SENSEX', 'BANKNIFTY']
+const OI_INDEX_SYMBOL = { NIFTY50: 'NIFTY 50', SENSEX: 'SENSEX', BANKNIFTY: 'BANKNIFTY' }
+const OI_EXPIRIES_TO_RECORD = 2 // nearest two expiries
+const OI_STEP_SEC = 300
+const SESSION_OPEN_MIN = 9 * 60 + 15
+const SESSION_CLOSE_MIN = 15 * 60 + 30
+const oiRecords = new Map() // "MARKET|day|expiry" -> record (today's are kept in memory)
+let oiLastBoundary = 0
+let oiRecording = false
+
+const istDayStr = (sec) => new Date((sec + IST) * 1000).toISOString().slice(0, 10)
+const istMinOfDay = (sec) => Math.floor(((sec + IST) % 86400) / 60)
+const istHms = (sec) => new Date((sec + IST) * 1000).toISOString().slice(11, 19)
+const istDmy = (sec) => istDayStr(sec).split('-').reverse().join('-')
+const dayOpenSec = (day) => Date.parse(day + 'T09:15:00+05:30') / 1000
+const safeName = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, '_')
+
+function oiMarketKey(raw) {
+  const k = String(raw || '').toUpperCase().replace(/[\s_-]/g, '')
+  if (k === 'NIFTY' || k === 'NIFTY50') return 'NIFTY50'
+  if (k === 'NIFTYBANK' || k === 'BANKNIFTY') return 'BANKNIFTY'
+  if (k === 'SENSEX') return 'SENSEX'
+  return null
+}
+
+function oiFile(market, day, expiry) {
+  return path.join(DATA_DIR, 'oi', safeName(market), day, safeName(expiry) + '.json')
+}
+
+function loadOiRecord(market, day, expiry) {
+  const key = market + '|' + day + '|' + expiry
+  const hit = oiRecords.get(key)
+  if (hit) return hit
+  try {
+    const f = oiFile(market, day, expiry)
+    if (fs.existsSync(f)) {
+      const rec = JSON.parse(fs.readFileSync(f, 'utf8'))
+      if (day === istDayStr(Math.floor(Date.now() / 1000))) oiRecords.set(key, rec)
+      return rec
+    }
+  } catch (err) { console.error('[oi] read', err?.message || err) }
+  return null
+}
+
+function saveOiRecord(rec) {
+  const f = oiFile(rec.market, rec.day, rec.expiry)
+  fs.mkdirSync(path.dirname(f), { recursive: true })
+  const tmp = f + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(rec))
+  fs.renameSync(tmp, f)
+}
+
+/** One fresh (uncached) option-chain fetch for recording. */
+async function fetchChainForRecord(m, exp) {
+  for (const interval of [25, 15]) {
+    const json = await aliceOptionPost('/obrest/optionChain/getOptionChain', { underlying: m.underlying, expiry: exp, exch: m.exch, interval })
+    const rows = parseOptionChain(json)
+    if (rows.some((r) => r.callOI > 0 || r.putOI > 0)) return rows
+  }
+  return []
+}
+
+async function recordOiSnapshot(market, t) {
+  const m = optionMarket(market)
+  if (!m) return
+  const expiries = (await getOptionExpiries(market)).slice(0, OI_EXPIRIES_TO_RECORD)
+  const inst = resolveInstrument(OI_INDEX_SYMBOL[market])
+  const spot = inst ? (await getQuotes([inst]))[0]?.ltp || 0 : 0
+  const day = istDayStr(t)
+  for (const exp of expiries) {
+    const rows = await fetchChainForRecord(m, exp)
+    if (!rows.length) { console.warn('[oi] no chain for', market, exp); continue }
+    const key = market + '|' + day + '|' + exp
+    const rec = loadOiRecord(market, day, exp) || { market, day, expiry: exp, pdoi: {}, snaps: [] }
+    oiRecords.set(key, rec)
+    const oi = {}
+    for (const r of rows) {
+      oi[r.strike] = [r.callOI, r.putOI]
+      if (!rec.pdoi[r.strike] && (r.callPrevOI || r.putPrevOI)) rec.pdoi[r.strike] = [r.callPrevOI, r.putPrevOI]
+    }
+    if (rec.snaps.length && rec.snaps[rec.snaps.length - 1].t >= t) continue
+    rec.snaps.push({ t, spot, oi })
+    saveOiRecord(rec)
+  }
+}
+
+// Every 5 minutes (09:20 ... 15:30 IST, on candle close) record each market.
+setInterval(async () => {
+  if (oiRecording || !isMarketOpen() || !sessionUsable(loadSession())) return
+  const now = Math.floor(Date.now() / 1000)
+  const boundary = Math.floor(now / OI_STEP_SEC) * OI_STEP_SEC
+  const min = istMinOfDay(boundary)
+  if (boundary <= oiLastBoundary || min < SESSION_OPEN_MIN + 5 || min > SESSION_CLOSE_MIN) return
+  if (now - boundary > 120) { oiLastBoundary = boundary; return } // too late for this candle
+  oiRecording = true
+  oiLastBoundary = boundary
+  try {
+    for (const market of OI_RECORD_MARKETS) {
+      try { await recordOiSnapshot(market, boundary) } catch (err) { console.error('[oi] record', market, err?.message || err) }
+    }
+  } finally {
+    oiRecording = false
+  }
+}, 5000)
+
+function oiRecordedDays(market) {
+  try {
+    const dir = path.join(DATA_DIR, 'oi', safeName(market))
+    return fs.readdirSync(dir).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse()
+  } catch { return [] }
+}
+
+function oiRecordedExpiries(market, day) {
+  try {
+    return fs.readdirSync(path.join(DATA_DIR, 'oi', safeName(market), day))
+      .filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5))
+  } catch { return [] }
+}
+
+/** Index previous close for a day (from daily candles). */
+async function indexPrevClose(inst, day) {
+  const s = loadSession()
+  if (!inst || !sessionUsable(s)) return null
+  const open = dayOpenSec(day)
+  const rows = await cachedKeepGood('oi-pdc:' + inst.symbol + ':' + day, 6 * 3600 * 1000, () =>
+    aliceHistoryChunk(inst, 'D', open - 20 * 86400, open, s))
+  const prior = (rows || []).filter((r) => istDayStr(r.time) < day).sort((a, b) => a.time - b.time)
+  return prior.length ? prior[prior.length - 1].close : null
+}
+
+/** 1-minute index candles for a day (plus live tick bars for today). */
+async function indexDayCandles(inst, day) {
+  const s = loadSession()
+  if (!inst || !sessionUsable(s)) return []
+  const open = dayOpenSec(day)
+  const now = Math.floor(Date.now() / 1000)
+  const to = Math.min(open + 6.5 * 3600, now)
+  const isToday = day === istDayStr(now)
+  const rows = await cachedKeepGood('oi-idx:' + inst.symbol + ':' + day, isToday ? 60000 : 6 * 3600 * 1000, () =>
+    aliceHistoryChunk(inst, '1', open - 60, to, s))
+  let out = (rows || []).filter((r) => istDayStr(r.time) === day).sort((a, b) => a.time - b.time)
+  if (isToday && out.length) out = out.concat(tickBarsAfter(inst, out[out.length - 1].time))
+  return out
+}
+
+function oiStrikesOf(rec) {
+  const all = new Set()
+  for (const s of rec.snaps) for (const k of Object.keys(s.oi)) all.add(Number(k))
+  return [...all].sort((a, b) => a - b)
+}
+
+function oiDefaultStrikes(all, ref, eachSide = 7) {
+  if (!all.length || !ref) return []
+  const atm = all.reduce((b, k) => (Math.abs(k - ref) < Math.abs(b - ref) ? k : b), all[0])
+  const i = all.indexOf(atm)
+  return all.slice(Math.max(0, i - eachSide), i + eachSide + 1)
+}
+
+/** Port of oi.py build(): one row per interval candle. */
+function buildOiRows(rec, strikes, candles, { interval = 5, baseline = 'prev', positional = false } = {}) {
+  const snaps = rec.snaps
+  if (!snaps.length) return []
+  const want = strikes.map(String)
+  const base = { CE: 0, PE: 0 }
+  const firstSeen = {}
+  for (const k of want) {
+    const first = snaps.find((s) => s.oi[k])
+    if (!first) continue
+    const b = baseline === 'prev' && rec.pdoi[k] ? rec.pdoi[k] : first.oi[k]
+    base.CE += b[0]
+    base.PE += b[1]
+    firstSeen[k] = b
+  }
+  // Sum OI over the strikes at each snapshot (carry a strike forward when missing).
+  const last = { ...firstSeen }
+  const totals = snaps.map((s) => {
+    let ce = 0, pe = 0
+    for (const k of want) {
+      if (s.oi[k]) last[k] = s.oi[k]
+      if (last[k]) { ce += last[k][0]; pe += last[k][1] }
+    }
+    return { t: s.t, spot: s.spot, ce, pe }
+  })
+
+  const step = Math.max(1, Math.round(Number(interval) / 5))
+  const open = dayOpenSec(rec.day)
+  const buckets = new Map()
+  for (const x of totals) {
+    const b = Math.floor((x.t - OI_STEP_SEC - open) / (OI_STEP_SEC * step))
+    if (!buckets.has(b)) buckets.set(b, [])
+    buckets.get(b).push(x)
+  }
+
+  const rows = []
+  let dayLo = null, dayHi = null, prevDiff = 0, dmin = null, dmax = null
+  const firstSkip = baseline === 'first' && step === 1
+  const order = [...buckets.keys()].sort((a, b) => a - b)
+  for (const bi of order) {
+    const xs = buckets.get(bi)
+    const lastX = xs[xs.length - 1]
+    const bStart = open + bi * OI_STEP_SEC * step
+    const bEnd = lastX.t
+    const inB = candles.filter((c) => c.time >= bStart && c.time < bEnd)
+    const hi = inB.length ? Math.max(...inB.map((c) => c.high)) : lastX.spot
+    const lo = inB.length ? Math.min(...inB.map((c) => c.low)) : lastX.spot
+    const upto = candles.filter((c) => c.time < bEnd)
+    const ltp = upto.length ? upto[upto.length - 1].close : lastX.spot
+    const cVal = positional ? lastX.ce : lastX.ce - base.CE
+    const pVal = positional ? lastX.pe : lastX.pe - base.PE
+    const diff = pVal - cVal
+    const denom = Math.max(Math.abs(cVal), Math.abs(pVal)) || 1
+    const strength = (diff / denom) * 100
+    let brk = null
+    if (hi > 0 && lo > 0) {
+      if (dayLo !== null && lo < dayLo) brk = { type: 'DLB', level: +dayLo.toFixed(2) }
+      else if (dayHi !== null && hi > dayHi) brk = { type: 'DHB', level: +dayHi.toFixed(2) }
+      dayLo = dayLo === null ? lo : Math.min(dayLo, lo)
+      dayHi = dayHi === null ? hi : Math.max(dayHi, hi)
+    }
+    const chg = diff - prevDiff
+    const chgPct = prevDiff ? (chg / Math.abs(prevDiff)) * 100 : 0
+    const skip = firstSkip && bi === order[0]
+    let oiBrk = null
+    if (!skip) {
+      if (dmin !== null && diff < dmin) oiBrk = 'low'
+      else if (dmax !== null && diff > dmax) oiBrk = 'high'
+      dmin = dmin === null ? diff : Math.min(dmin, diff)
+      dmax = dmax === null ? diff : Math.max(dmax, diff)
+    }
+    prevDiff = diff
+    if (skip) continue
+    const pcr = cVal ? pVal / cVal : null
+    rows.push({
+      t: bEnd,
+      time: istHms(bEnd),
+      date: istDmy(bEnd),
+      ltp: ltp ? +ltp.toFixed(2) : null,
+      brk,
+      call: Math.round(cVal),
+      put: Math.round(pVal),
+      diff: Math.round(diff),
+      strength: Math.round(strength),
+      chg: Math.round(chg),
+      chg_pct: +chgPct.toFixed(2),
+      pcr: pcr === null ? null : +pcr.toFixed(2),
+      oi_brk: oiBrk,
+      sentiment: Math.abs(strength) < 10 ? 'Sideways' : diff > 0 ? 'Bullish' : 'Bearish',
+      call_abs: Math.round(lastX.ce),
+      put_abs: Math.round(lastX.pe),
+    })
+  }
+  rows.forEach((r, i) => { r.n = i + 1 })
+  return rows
+}
+
+// ---------------------------------------------------------------------------
 // Admin auth (Supabase JWT + admin role)
 // ---------------------------------------------------------------------------
 async function requireAdmin(req) {
@@ -1561,6 +1823,58 @@ const server = http.createServer(async (req, res) => {
         serverTime: Date.now(),
         rows: chain.rows,
       }, { 'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=4' })
+    }
+
+    if (action === 'oi-meta') {
+      // Days, expiries and strikes available for the OI change table.
+      const market = oiMarketKey(q.market)
+      if (!market) return send(res, 400, { error: 'Unknown market. Use NIFTY50, SENSEX or BANKNIFTY' })
+      const today = istDayStr(Math.floor(Date.now() / 1000))
+      const day = /^d{4}-d{2}-d{2}$/.test(String(q.date || '')) ? String(q.date) : today
+      const days = oiRecordedDays(market)
+      let expiries = oiRecordedExpiries(market, day)
+      if (day === today) {
+        const live = (await getOptionExpiries(market).catch(() => [])).slice(0, OI_EXPIRIES_TO_RECORD)
+        expiries = [...new Set([...live, ...expiries])]
+      }
+      const expiry = expiries.includes(String(q.expiry || '')) ? String(q.expiry) : expiries[0] || null
+      const rec = expiry ? loadOiRecord(market, day, expiry) : null
+      const all = rec ? oiStrikesOf(rec) : []
+      const inst = resolveInstrument(OI_INDEX_SYMBOL[market])
+      const prevClose = await indexPrevClose(inst, day).catch(() => null)
+      const ref = prevClose || rec?.snaps?.[0]?.spot || null
+      return send(res, 200, {
+        market, day, today, days, expiries, expiry,
+        strikes: all, defaultStrikes: oiDefaultStrikes(all, ref), prevClose,
+        snapshots: rec ? rec.snaps.length : 0,
+        recordingFrom: days.length ? days[days.length - 1] : null,
+      }, { 'Cache-Control': 'no-store' })
+    }
+
+    if (action === 'oi-change') {
+      const market = oiMarketKey(q.market)
+      if (!market) return send(res, 400, { error: 'Unknown market. Use NIFTY50, SENSEX or BANKNIFTY' })
+      const day = /^d{4}-d{2}-d{2}$/.test(String(q.date || '')) ? String(q.date) : istDayStr(Math.floor(Date.now() / 1000))
+      const expiry = String(q.expiry || '')
+      const rec = expiry ? loadOiRecord(market, day, expiry) : null
+      const inst = resolveInstrument(OI_INDEX_SYMBOL[market])
+      const prevClose = await indexPrevClose(inst, day).catch(() => null)
+      if (!rec || !rec.snaps.length) {
+        return send(res, 200, { market, day, expiry, rows: [], strikes: [], prevClose, contracts: 0,
+          note: 'No OI recorded for this day and expiry yet. The server records every 5 minutes from 09:20 IST while the market is open.' },
+        { 'Cache-Control': 'no-store' })
+      }
+      const all = oiStrikesOf(rec)
+      let strikes = String(q.strikes || '').split(',').map(Number).filter((k) => all.includes(k))
+      if (!strikes.length) strikes = oiDefaultStrikes(all, prevClose || rec.snaps[0].spot)
+      const candles = await indexDayCandles(inst, day).catch(() => [])
+      const rows = buildOiRows(rec, strikes, candles, {
+        interval: [5, 15, 30, 60].includes(Number(q.interval)) ? Number(q.interval) : 5,
+        baseline: q.baseline === 'first' ? 'first' : 'prev',
+        positional: q.positional === '1' || q.positional === 'true',
+      })
+      return send(res, 200, { market, day, expiry, rows, strikes, prevClose, contracts: strikes.length * 2,
+        lastSnapshot: rec.snaps[rec.snaps.length - 1].t }, { 'Cache-Control': 'no-store' })
     }
 
     if (action === 'stream') {

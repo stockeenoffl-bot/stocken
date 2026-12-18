@@ -89,6 +89,55 @@ export interface HistoryResponse {
   candles: Candle[]
 }
 
+export type OiMarket = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY'
+
+export interface OiMeta {
+  market: OiMarket
+  day: string
+  today: string
+  days: string[]
+  expiries: string[]
+  expiry: string | null
+  strikes: number[]
+  defaultStrikes: number[]
+  prevClose: number | null
+  snapshots: number
+  recordingFrom: string | null
+}
+
+/** One row of the OI change table (same fields as the fib dashboard's oi.py). */
+export interface OiChangeRow {
+  n: number
+  t: number
+  time: string
+  date: string
+  ltp: number | null
+  brk: { type: 'DLB' | 'DHB'; level: number } | null
+  call: number
+  put: number
+  diff: number
+  strength: number
+  chg: number
+  chg_pct: number
+  pcr: number | null
+  oi_brk: 'low' | 'high' | null
+  sentiment: 'Bullish' | 'Bearish' | 'Sideways'
+  call_abs: number
+  put_abs: number
+}
+
+export interface OiChangeResponse {
+  market: OiMarket
+  day: string
+  expiry: string
+  rows: OiChangeRow[]
+  strikes: number[]
+  prevClose: number | null
+  contracts: number
+  lastSnapshot?: number
+  note?: string
+}
+
 export interface ConnectionDiagnostic {
   step: string
   status: 'pending' | 'success' | 'warning' | 'error'
@@ -254,6 +303,37 @@ class AliceBlueService {
     if (expiry) params.expiry = expiry
     if (interval) params.interval = String(interval)
     return getJson<OptionChainResponse>(params)
+  }
+
+  // ------------------------- OI change monitor (fib-dashboard style) -------
+  /** Recorded days, expiries and strikes for the OI change table. */
+  public async getOiMeta(market: OiMarket, date?: string, expiry?: string): Promise<OiMeta> {
+    const params: Record<string, string> = { action: 'oi-meta', market }
+    if (date) params.date = date
+    if (expiry) params.expiry = expiry
+    return getJson<OiMeta>(params)
+  }
+
+  /** OI change rows built on the server from 5-minute option-chain snapshots. */
+  public async getOiChange(p: {
+    market: OiMarket
+    date: string
+    expiry: string
+    interval: number
+    baseline: 'prev' | 'first'
+    positional: boolean
+    strikes: number[]
+  }): Promise<OiChangeResponse> {
+    return getJson<OiChangeResponse>({
+      action: 'oi-change',
+      market: p.market,
+      date: p.date,
+      expiry: p.expiry,
+      interval: String(p.interval),
+      baseline: p.baseline,
+      positional: p.positional ? '1' : '0',
+      strikes: p.strikes.join(','),
+    })
   }
 
   /**
