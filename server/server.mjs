@@ -1386,13 +1386,18 @@ async function indexDayCandles(inst, day) {
   if (!inst || !sessionUsable(s)) return []
   const open = dayOpenSec(day)
   const now = Math.floor(Date.now() / 1000)
-  const to = Math.min(open + 6.5 * 3600, now)
-  const isToday = day === istDayStr(now)
-  const rows = await cachedKeepGood('oi-idx:' + inst.symbol + ':' + day, isToday ? 60000 : 6 * 3600 * 1000, () =>
-    aliceHistoryChunk(inst, '1', open - 60, to, s))
-  let out = (rows || []).filter((r) => istDayStr(r.time) === day).sort((a, b) => a.time - b.time)
-  if (isToday && out.length) out = out.concat(tickBarsAfter(inst, out[out.length - 1].time))
-  return out
+  // Today: reuse the chart's 1m history (shared cache, live 1m + tick bars
+  // merged in). A request spanning only today's session came back empty from
+  // Alice Blue, while the chart's multi-day window works.
+  if (day === istDayStr(now)) {
+    const h = await aliceHistory(inst, '1m', '1D').catch(() => null)
+    return (h?.candles || []).filter((c) => istDayStr(c.time) === day)
+  }
+  // Past day: same multi-day window shape as the chart, then keep that day.
+  const close = open + 6.25 * 3600
+  const rows = await cachedKeepGood('oi-idx:' + inst.symbol + ':' + day, 6 * 3600 * 1000, () =>
+    aliceHistoryChunk(inst, '1', open - 5 * 86400, close, s))
+  return (rows || []).filter((r) => istDayStr(r.time) === day).sort((a, b) => a.time - b.time)
 }
 
 function oiStrikesOf(rec) {
