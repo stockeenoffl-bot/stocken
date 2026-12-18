@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { MANUAL_PAYMENT, subscriptionService } from '@/services/subscriptionService'
+import { PLAN_CHANGED_EVENT } from '@/services/couponService'
 import PaymentPanel from '@/components/billing/PaymentPanel'
 import { CreditCard, Loader2, LogOut, MessageCircle, RefreshCw, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
@@ -63,7 +64,7 @@ function AccountStatusGate() {
           {isPending ? (
             <>
               Signed in as <span className="font-mono text-[var(--text-primary)]">{profile?.email || user?.email}</span>.
-              Pay by UPI and send us the details. Your account opens once we confirm the payment.
+              Pay by UPI and send us the details, or use a coupon code. Your account opens once we confirm the payment.
             </>
           ) : (
             <>
@@ -75,7 +76,7 @@ function AccountStatusGate() {
 
         {isPending && (
           <div className="mt-6">
-            <PaymentPanel />
+            <PaymentPanel onActivated={() => void refreshProfile()} />
           </div>
         )}
 
@@ -158,7 +159,12 @@ function usePlanLapsed(enabled: boolean, pathname: string) {
     if (!enabled) return
     void check()
     const t = setInterval(() => void check(), 60000)
-    return () => clearInterval(t)
+    const onChange = () => void check()
+    window.addEventListener(PLAN_CHANGED_EVENT, onChange)
+    return () => {
+      clearInterval(t)
+      window.removeEventListener(PLAN_CHANGED_EVENT, onChange)
+    }
   }, [enabled, check, pathname])
 
   return enabled ? lapsed : false

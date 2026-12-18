@@ -117,8 +117,20 @@ export const MANUAL_PAYMENT = {
   whatsappLabel: 'Chat with us on WhatsApp',
 }
 
-/** Exact period length for each plan slug. */
-export function computePeriodEnd(planSlug: string, from: Date): Date {
+/** Period length for a plan slug, or for a coupon's access period when it has one. */
+export function computePeriodEnd(planSlug: string, from: Date, accessPeriod?: string | null): Date {
+  switch (accessPeriod) {
+    case '1w':
+      return addDays(from, 7)
+    case '1m':
+      return addMonths(from, 1)
+    case '3m':
+      return addMonths(from, 3)
+    case '6m':
+      return addMonths(from, 6)
+    case '1y':
+      return addMonths(from, 12)
+  }
   switch (planSlug) {
     case 'free-trial':
       return addDays(from, 7)
@@ -217,6 +229,10 @@ export interface PaymentRow {
     confirmed_by?: string
     rejected_at?: string
     rejection_reason?: string
+    coupon_code?: string
+    original_price?: number
+    /** Set when the coupon replaces the plan's own length, e.g. '6m'. */
+    access_period?: string | null
   } | null
   profiles?: PaymentCustomer | null
 }
@@ -260,6 +276,8 @@ export interface GrantOptions {
   notes?: string
   /** When confirming a subscriber's "I have paid" request, mark that row captured. */
   paymentRowId?: string
+  /** From the coupon on that request; replaces the plan's own length. */
+  accessPeriod?: string | null
 }
 
 export const subscriptionService = {
@@ -513,7 +531,7 @@ export const subscriptionService = {
 
     const now = new Date()
     const start = startMode === 'extend' && currentEnd && currentEnd > now ? currentEnd : now
-    const end = computePeriodEnd(opts.planSlug, start)
+    const end = computePeriodEnd(opts.planSlug, start, opts.accessPeriod)
     const status = opts.planSlug === 'free-trial' ? 'trialing' : 'active'
 
     // Retire the previous running subscription (history is kept, status moves on)
