@@ -41,7 +41,26 @@ export interface AliceBlueQuote {
   volume: number
   ts: number
   source: 'aliceblue'
+  /** Set by the gateway when Alice Blue has not sent a fresh price recently. */
+  stale?: boolean
 }
+
+/**
+ * Only fresh, real Alice Blue prices may reach charts and tickers.
+ * A price is dropped when the gateway flags it stale, or (for gateways that
+ * don't flag yet) when it is more than 10s older than the gateway's clock while
+ * the market is open - that is how a frozen price used to drag the live candle.
+ */
+const STALE_MS = 10000
+const freshOnly = (quotes: AliceBlueQuote[] | undefined, serverTime?: number, marketOpen?: boolean) =>
+  (quotes || []).filter(
+    (q) =>
+      q &&
+      q.source === 'aliceblue' &&
+      !q.stale &&
+      q.ltp > 0 &&
+      !(marketOpen && serverTime && q.ts && serverTime - q.ts > STALE_MS)
+  )
 
 export interface GatewayStatus {
   configured: boolean
@@ -68,6 +87,55 @@ export interface HistoryResponse {
   marketOpen: boolean
   serverTime: number
   candles: Candle[]
+}
+
+export type OiMarket = 'NIFTY50' | 'SENSEX' | 'BANKNIFTY'
+
+export interface OiMeta {
+  market: OiMarket
+  day: string
+  today: string
+  days: string[]
+  expiries: string[]
+  expiry: string | null
+  strikes: number[]
+  defaultStrikes: number[]
+  prevClose: number | null
+  snapshots: number
+  recordingFrom: string | null
+}
+
+/** One row of the OI change table (same fields as the fib dashboard's oi.py). */
+export interface OiChangeRow {
+  n: number
+  t: number
+  time: string
+  date: string
+  ltp: number | null
+  brk: { type: 'DLB' | 'DHB'; level: number } | null
+  call: number
+  put: number
+  diff: number
+  strength: number
+  chg: number
+  chg_pct: number
+  pcr: number | null
+  oi_brk: 'low' | 'high' | null
+  sentiment: 'Bullish' | 'Bearish' | 'Sideways'
+  call_abs: number
+  put_abs: number
+}
+
+export interface OiChangeResponse {
+  market: OiMarket
+  day: string
+  expiry: string
+  rows: OiChangeRow[]
+  strikes: number[]
+  prevClose: number | null
+  contracts: number
+  lastSnapshot?: number
+  note?: string
 }
 
 export interface ConnectionDiagnostic {
@@ -149,42 +217,6 @@ async function adminPost<T = any>(action: string, payload: Record<string, any> =
 
 type QuoteListener = (quotes: AliceBlueQuote[], meta: { marketOpen: boolean }) => void
 
-const BENCHMARK_PRICES: Record<string, { price: number; name: string; exchange: string }> = {
-  'NIFTY 50': { price: 24148.20, name: 'Nifty 50', exchange: 'NSE' },
-  'BANKNIFTY': { price: 51750.50, name: 'Nifty Bank', exchange: 'NSE' },
-  'SENSEX': { price: 79486.30, name: 'S&P BSE Sensex', exchange: 'BSE' },
-  'FINNIFTY': { price: 23920.10, name: 'Nifty Financial Services', exchange: 'NSE' },
-  'MIDCPNIFTY': { price: 12350.75, name: 'Nifty Midcap Select', exchange: 'NSE' },
-  'INDIA VIX': { price: 14.85, name: 'India VIX', exchange: 'NSE' },
-  'RELIANCE': { price: 1282.50, name: 'Reliance Industries', exchange: 'NSE' },
-  'TCS': { price: 4145.00, name: 'Tata Consultancy Services', exchange: 'NSE' },
-  'HDFCBANK': { price: 1742.80, name: 'HDFC Bank', exchange: 'NSE' },
-  'INFY': { price: 1852.10, name: 'Infosys', exchange: 'NSE' },
-  'ICICIBANK': { price: 1264.40, name: 'ICICI Bank', exchange: 'NSE' },
-  'SBIN': { price: 824.60, name: 'State Bank of India', exchange: 'NSE' },
-}
-
-export function getFallbackClientQuote(sym: string): AliceBlueQuote {
-  const item = BENCHMARK_PRICES[sym] || { price: 1000.0, name: sym, exchange: 'NSE' }
-  const change = +(item.price * 0.0035).toFixed(2)
-  const prevClose = +(item.price - change).toFixed(2)
-  return {
-    symbol: sym,
-    name: item.name,
-    exchange: item.exchange,
-    ltp: item.price,
-    change,
-    changePercent: +(change / prevClose * 100).toFixed(2),
-    open: +(item.price - change * 0.5).toFixed(2),
-    high: +(item.price + Math.abs(change) * 0.8).toFixed(2),
-    low: +(item.price - Math.abs(change) * 0.6).toFixed(2),
-    prevClose,
-    volume: 1500000,
-    ts: Date.now(),
-    source: 'backup',
-  }
-}
-
 class AliceBlueService {
   private status: GatewayStatus | null = null
   private statusPromise: Promise<GatewayStatus | null> | null = null
@@ -244,15 +276,13 @@ class AliceBlueService {
       if (openNow) {
         params._t = String(Math.floor(Date.now() / 1000))
       }
-      const r = await getJson<{ quotes: AliceBlueQuote[]; marketOpen: boolean }>(params, openNow)
-      if (r?.quotes && r.quotes.length > 0) return r
+      const r = await getJson<{ quotes: AliceBlueQuote[]; marketOpen: boolean; serverTime?: number }>(params, openNow)
+      // Only fresh, real broker prices reach the charts (stale ones are dropped).
+      if (r?.quotes) return { ...r, quotes: freshOnly(r.quotes, r.serverTime, r.marketOpen) }
     } catch {
-      // Graceful fallback to benchmark prices when broker is offline / closed
+      // Broker offline: return nothing rather than made-up prices.
     }
-    return {
-      quotes: symbols.map(getFallbackClientQuote),
-      marketOpen: false,
-    }
+    return { quotes: [], marketOpen: false }
   }
 
   /** Back-compat helper used by dashboards: the 4 headline indices. */
@@ -282,6 +312,37 @@ class AliceBlueService {
     if (expiry) params.expiry = expiry
     if (interval) params.interval = String(interval)
     return getJson<OptionChainResponse>(params)
+  }
+
+  // ------------------------- OI change monitor (fib-dashboard style) -------
+  /** Recorded days, expiries and strikes for the OI change table. */
+  public async getOiMeta(market: OiMarket, date?: string, expiry?: string): Promise<OiMeta> {
+    const params: Record<string, string> = { action: 'oi-meta', market }
+    if (date) params.date = date
+    if (expiry) params.expiry = expiry
+    return getJson<OiMeta>(params)
+  }
+
+  /** OI change rows built on the server from 5-minute option-chain snapshots. */
+  public async getOiChange(p: {
+    market: OiMarket
+    date: string
+    expiry: string
+    interval: number
+    baseline: 'prev' | 'first'
+    positional: boolean
+    strikes: number[]
+  }): Promise<OiChangeResponse> {
+    return getJson<OiChangeResponse>({
+      action: 'oi-change',
+      market: p.market,
+      date: p.date,
+      expiry: p.expiry,
+      interval: String(p.interval),
+      baseline: p.baseline,
+      positional: p.positional ? '1' : '0',
+      strikes: p.strikes.join(','),
+    })
   }
 
   /**
@@ -339,7 +400,7 @@ class AliceBlueService {
           lastPushAt = Date.now()
           try {
             const data = JSON.parse(ev.data)
-            deliver(data.quotes || [], Boolean(data.marketOpen))
+            deliver(freshOnly(data.quotes || [], data.serverTime, data.marketOpen), Boolean(data.marketOpen))
           } catch { /* ignore malformed frame */ }
         })
         es.onerror = () => {

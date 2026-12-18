@@ -18,6 +18,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import dns from 'node:dns'
 import net from 'node:net'
+import tls from 'node:tls'
 
 // Alice Blue whitelists our IP. Always talk over IPv4 so the source IP Alice
 // sees is predictable (147.93.19.24) - an IPv6 route would otherwise break auth.
@@ -189,6 +190,24 @@ function cached(key, ttlMs, fn) {
   return p
 }
 
+/**
+ * Like cached(), but if a refresh comes back empty (rate limit, timeout) it keeps
+ * serving the last GOOD value instead of nothing. Real-but-slightly-old data is
+ * always better than made-up data.
+ */
+const lastGood = new Map()
+function cachedKeepGood(key, ttlMs, fn, isGood = (d) => Array.isArray(d) ? d.length > 0 : Boolean(d)) {
+  return cached(key, ttlMs, async () => {
+    const data = await fn()
+    if (isGood(data)) {
+      lastGood.set(key, data)
+      if (lastGood.size > 200) lastGood.delete(lastGood.keys().next().value)
+      return data
+    }
+    return lastGood.get(key) ?? data
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Session (stored on the VPS disk)
 // ---------------------------------------------------------------------------
@@ -219,6 +238,8 @@ function saveSession(s) {
   authFormatKnown = false
   lastSessionError = ''
   cache.clear()
+  // New daily session: reconnect the live feed with it.
+  if (typeof closeFeed === 'function') { closeFeed(); feed.retryAt = 0; feed.attempts = 0 }
   fs.mkdirSync(DATA_DIR, { recursive: true })
   fs.writeFileSync(SESSION_FILE(), JSON.stringify(s, null, 2), { mode: 0o600 })
 }
@@ -230,6 +251,7 @@ function clearSession() {
   authFormatKnown = false
   lastSessionError = ''
   cache.clear()
+  if (typeof closeFeed === 'function') closeFeed('disconnected by admin')
   try { fs.rmSync(SESSION_FILE(), { force: true }) } catch { /* ignore */ }
 }
 
@@ -255,21 +277,66 @@ function authHeader(s) {
 // a session problem and must not require another login.
 let authBlocked = false // IP whitelist / permission problem
 
-async function alice(route, body, s) {
+// ---------------------------------------------------------------------------
+// Rate limiter: Alice Blue allows max 1 request per second per IP, across ALL
+// endpoints. Every outgoing Alice call waits for a slot here. Going over the
+// limit makes Alice answer "Too Many Requests", which used to freeze the live
+// price and break charts. 'high' priority (live quotes) always goes first.
+// ---------------------------------------------------------------------------
+const ALICE_MIN_GAP_MS = Number(process.env.ALICE_MIN_GAP_MS || 1100)
+const aliceQueue = { high: [], normal: [] }
+let alicePumping = false
+let lastAliceCallAt = 0
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function aliceSlot(priority = 'normal') {
+  return new Promise((resolve) => {
+    aliceQueue[priority === 'high' ? 'high' : 'normal'].push(resolve)
+    void pumpAliceQueue()
+  })
+}
+
+async function pumpAliceQueue() {
+  if (alicePumping) return
+  alicePumping = true
+  try {
+    while (aliceQueue.high.length || aliceQueue.normal.length) {
+      const wait = lastAliceCallAt + ALICE_MIN_GAP_MS - Date.now()
+      if (wait > 0) await sleep(wait)
+      const next = aliceQueue.high.shift() || aliceQueue.normal.shift()
+      lastAliceCallAt = Date.now()
+      next()
+    }
+  } finally {
+    alicePumping = false
+  }
+}
+
+/** Rate-limited fetch to Alice Blue. Retries once (in a fresh slot) on HTTP 429. */
+async function aliceFetch(url, init, priority = 'normal') {
+  for (let attempt = 0; ; attempt++) {
+    await aliceSlot(priority)
+    const r = await fetch(url, init)
+    if (r.status !== 429 || attempt >= 1) return r
+    console.warn('[alice] 429 Too Many Requests - retrying in next slot', url.replace(ALICE_BASE, ''))
+  }
+}
+
+async function alice(route, body, s, priority = 'normal') {
   const formats = authFormatKnown ? [authFormat] : [1, 0, 2]
   let last = null
   let sawSessionError = false
   let sawAuthRejection = false
 
   for (const f of formats) {
-    const r = await fetch(ALICE_BASE + route, {
+    const r = await aliceFetch(ALICE_BASE + route, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: f === 1 ? `Bearer ${s.userSession}` : f === 2 ? `Bearer ${s.userId}:${s.userSession}` : `Bearer ${s.userId} ${s.userSession}`,
       },
       body: JSON.stringify(body),
-    })
+    }, priority)
     const text = await r.text()
     let json = null
     try { json = JSON.parse(text) } catch { /* html / empty */ }
@@ -381,18 +448,41 @@ async function aliceHistory(inst, tf, range) {
   const chunkDays = intraday ? 20 : 700
   const resolution = intraday ? '1' : 'D'
 
-  const chunks = []
-  for (let end = now; end > from; end -= chunkDays * 86400) chunks.push([Math.max(from, end - chunkDays * 86400), end])
+  // The raw Alice rows are shared by every timeframe (1m/5m/15m... are all built
+  // from 1-minute bars), so 5 users on 5 timeframes cost ONE Alice request, not 5.
+  const open = isMarketOpen()
+  // Older bars barely change; the newest ones come from the live 1m store.
+  const rawTtl = intraday ? (open ? (inst.kind === 'index' ? 60000 : 15000) : 300000) : open ? 60000 : 3600000
+  const rows = await cachedKeepGood(`raw:${inst.exchange}:${inst.token}:${resolution}:${fetchDays}`, rawTtl, async () => {
+    const chunks = []
+    for (let end = now; end > from; end -= chunkDays * 86400) chunks.push([Math.max(from, end - chunkDays * 86400), end])
+    const out = []
+    // Sequential on purpose: every chunk takes a rate-limit slot anyway.
+    for (const [a, b] of chunks) {
+      out.push(...(await aliceHistoryChunk(inst, resolution, a, b, s)))
+      if (sessionInvalid) return []
+    }
+    return out
+  })
+  if (!rows || !rows.length) return null
 
-  let rows = []
-  for (let i = 0; i < chunks.length; i += 4) {
-    const part = await Promise.all(chunks.slice(i, i + 4).map(([a, b]) => aliceHistoryChunk(inst, resolution, a, b, s)))
-    rows.push(...part.flat())
-    if (sessionInvalid) return null
+  let merged = rows
+  if (intraday && inst.kind === 'index') {
+    wantLive(inst)
+    const live = liveBarsFor(inst)
+    if (live.length) {
+      const cut = live[0].time
+      merged = rows.filter((r) => r.time < cut).concat(live)
+    }
   }
-  if (!rows.length) return null
+  // Minutes Alice's history API has not published yet (including the one
+  // forming right now) come from live WebSocket ticks.
+  if (intraday && merged.length) {
+    const extra = tickBarsAfter(inst, merged[merged.length - 1].time)
+    if (extra.length) merged = merged.concat(extra)
+  }
 
-  let candles = aggregate(rows, tf)
+  let candles = aggregate(merged, tf)
   if (range === '1D' && intraday && candles.length) {
     const lastDay = Math.floor((candles[candles.length - 1].time + IST) / 86400)
     candles = candles.filter((c) => Math.floor((c.time + IST) / 86400) === lastDay)
@@ -407,8 +497,12 @@ async function aliceHistory(inst, tf, range) {
 // Centralized, Rate-Limited Live Quotes Engine (Alice Blue)
 // ---------------------------------------------------------------------------
 const quoteStore = new Map()
-let lastQuoteFetchTime = 0
+let lastQuoteFetchTime = 0 // last SUCCESSFUL fetch
+let lastQuoteAttemptTime = 0 // last attempt (success or not) - for pacing
 let inFlightQuotePromise = null
+// A quote older than this while the market is open is flagged stale, so the
+// website never paints an old price onto the live candle.
+const QUOTE_STALE_MS = 10000
 
 async function fetchAllAliceQuotes() {
   const s = loadSession()
@@ -430,9 +524,15 @@ async function fetchAllAliceQuotes() {
     const res = await alice(
       '/open-api/od/ChartAPIService/chart/get/multi/ohlc',
       unique.map((i) => ({ exchange: i.exchange, token: i.token })),
-      s
+      s,
+      'high'
     )
     const rows = Array.isArray(res.json?.result) ? res.json.result : []
+    if (!res.ok || !rows.length) {
+      console.warn('[quotes] Alice returned no quotes:', res.status, lastSessionError || '')
+      return
+    }
+    let updated = 0
     for (const r of rows) {
       const token = String(r.tk ?? r.token ?? '')
       const exch = String(r.e ?? r.exchange ?? '').toUpperCase()
@@ -466,40 +566,474 @@ async function fetchAllAliceQuotes() {
         source: 'aliceblue',
       }
       quoteStore.set(inst.symbol, q)
+      updated++
       // Also cache aliases (e.g. NIFTY -> NIFTY 50)
       for (const [alias, canonical] of Object.entries(ALIASES)) {
         if (canonical === inst.symbol) quoteStore.set(alias, { ...q, symbol: alias })
       }
     }
-    lastQuoteFetchTime = Date.now()
+    if (updated) lastQuoteFetchTime = Date.now()
   } catch (err) {
     console.error('[quotes-fetch-error]', err?.message || err)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Live index prices from real 1-minute candles
+// ---------------------------------------------------------------------------
+// Alice Blue's multi/ohlc endpoint returns a DELAYED snapshot for indices (on
+// 18 Dec 2026 it kept saying NIFTY 25,660 with a day high of 25,679 while NIFTY
+// traded at 25,770). Painting that onto the chart made the last candle jump
+// up and down. For indices we therefore take the price from the newest real
+// 1-minute candle and the previous close from daily candles, so the price and
+// the chart always agree. (True tick-by-tick needs Alice's WebSocket feed.)
+const LIVE_REFRESH_OPEN_MS = 10000
+const LIVE_REFRESH_CLOSED_MS = 300000
+const LIVE_WANTED_FOR_MS = 60000 // keep refreshing an index for 60s after a request
+const LIVE_STALE_AFTER_SEC = 180 // newest finished 1m bar older than this = stale
+const liveStore = new Map() // symbol -> { bars, fetchedAt }
+const liveWanted = new Map() // symbol -> last requested (ms)
+const liveInflight = new Map() // symbol -> Promise
+const prevCloseStore = new Map() // symbol -> { close, day, fetchedAt }
+
+const istDay = (sec) => Math.floor((sec + IST) / 86400)
+
+function wantLive(inst) {
+  if (inst && inst.kind === 'index') liveWanted.set(inst.symbol, Date.now())
+}
+
+function refreshLiveIndex(inst) {
+  const running = liveInflight.get(inst.symbol)
+  if (running) return running
+  const p = (async () => {
+    const s = loadSession()
+    if (!sessionUsable(s)) return
+    const now = Math.floor(Date.now() / 1000)
+    // Today's session while open; otherwise the last few days (covers weekends).
+    const todayOpen = istDay(now) * 86400 - IST + SESSION_OPEN
+    const from = isMarketOpen() ? todayOpen - 60 : now - 4 * 86400
+    const rows = await aliceHistoryChunk(inst, '1', from, now, s)
+    if (rows.length) {
+      rows.sort((a, b) => a.time - b.time)
+      const lastDay = istDay(rows[rows.length - 1].time)
+      liveStore.set(inst.symbol, { bars: rows.filter((r) => istDay(r.time) === lastDay), fetchedAt: Date.now() })
+    }
+    // Previous close from daily candles: once an hour is plenty.
+    const pc = prevCloseStore.get(inst.symbol)
+    if (!pc || Date.now() - pc.fetchedAt > 3600000 || pc.day !== istDay(now)) {
+      const days = await aliceHistoryChunk(inst, 'D', now - 15 * 86400, now, s)
+      const prior = days.filter((d) => istDay(d.time) < istDay(now)).sort((a, b) => a.time - b.time)
+      if (prior.length) prevCloseStore.set(inst.symbol, { close: prior[prior.length - 1].close, day: istDay(now), fetchedAt: Date.now() })
+    }
+  })()
+    .catch((err) => console.error('[live-index]', inst.symbol, err?.message || err))
+    .finally(() => liveInflight.delete(inst.symbol))
+  liveInflight.set(inst.symbol, p)
+  return p
+}
+
+/** Kick off refreshes for indices someone asked about recently. Never blocks. */
+function pumpLiveIndexes() {
+  // With the WebSocket feed healthy, candles only need an occasional top-up.
+  const every = !isMarketOpen() ? LIVE_REFRESH_CLOSED_MS : feedHealthy() ? 30000 : LIVE_REFRESH_OPEN_MS
+  for (const [symbol, at] of liveWanted) {
+    if (Date.now() - at > LIVE_WANTED_FOR_MS) { liveWanted.delete(symbol); continue }
+    const inst = resolveInstrument(symbol)
+    const live = liveStore.get(symbol)
+    if (inst && (!live || Date.now() - live.fetchedAt >= every)) void refreshLiveIndex(inst)
+  }
+}
+setInterval(pumpLiveIndexes, 1000)
+
+/** Index quote built from real 1-minute candles, or null if we have none yet. */
+function liveIndexQuote(inst, base) {
+  const live = liveStore.get(inst.symbol)
+  if (!live || !live.bars.length) return null
+  const bars = live.bars
+  const last = bars[bars.length - 1]
+  const ltp = last.close
+  const prevClose = prevCloseStore.get(inst.symbol)?.close || base?.prevClose || bars[0].open
+  const change = +(ltp - prevClose).toFixed(2)
+  const nowSec = Math.floor(Date.now() / 1000)
+  return {
+    symbol: inst.symbol,
+    name: inst.name,
+    exchange: inst.exchange,
+    kind: inst.kind,
+    ltp,
+    change,
+    changePercent: prevClose ? +((change / prevClose) * 100).toFixed(2) : 0,
+    open: bars[0].open,
+    high: Math.max(...bars.map((b) => b.high)),
+    low: Math.min(...bars.map((b) => b.low)),
+    prevClose,
+    volume: base?.volume || 0,
+    ts: live.fetchedAt,
+    barTime: last.time, // start of the 1-minute candle this price is from
+    priceFrom: '1m-candle',
+    source: 'aliceblue',
+    stale: isMarketOpen() && nowSec - (last.time + 60) > LIVE_STALE_AFTER_SEC,
+  }
+}
+
+/** Newest 1-minute bars for an index (for merging into chart history). */
+function liveBarsFor(inst) {
+  return liveStore.get(inst.symbol)?.bars || []
+}
+
+// ---------------------------------------------------------------------------
+// Alice Blue live WebSocket feed (tick-by-tick prices)
+// ---------------------------------------------------------------------------
+// Protocol (Alice Blue API docs > Websocket):
+//   1. POST /open-api/od/v1/profile/invalidateWsSess  {source:'API', userId}
+//   2. POST /open-api/od/v1/profile/createWsSess      {source:'API', userId}
+//   3. connect wss://ws1.aliceblueonline.com/NorenWS and send
+//      {susertoken: sha256(sha256(session)), t:'c', actid: userId+'_API', uid: userId+'_API', source:'API'}
+//      -> {"t":"cf","k":"OK"} (or "failed")
+//   4. subscribe {"k":"NSE|26000#BSE|1","t":"t"} -> "tk" acknowledgement, then
+//      "tf" ticks that carry ONLY the fields that changed (merge them).
+//   5. heartbeat {"k":"","t":"h"} every 50s (no reply).
+// Tick fields are strings: lp = last price, c = previous close, o/h/l, v = volume,
+// pc = % change, ft = feed time (unix seconds).
+const ALICE_WS_URL = process.env.ALICE_WS_URL || 'wss://ws1.aliceblueonline.com/NorenWS'
+const FEED_SILENCE_MS = 30000 // market open + no message this long = reconnect
+const FEED_HEALTHY_MS = 20000 // a message within this window = feed is healthy
+
+/**
+ * Minimal WebSocket client (text frames, ping/pong, close) for Node versions
+ * without a built-in WebSocket (Node 20 on the VPS). Same surface as the
+ * browser API: onopen / onmessage({data}) / onerror / onclose, send(), close().
+ */
+class MiniWebSocket {
+  constructor(url) {
+    const u = new URL(url)
+    const secure = u.protocol === 'wss:'
+    const port = Number(u.port) || (secure ? 443 : 80)
+    const key = crypto.randomBytes(16).toString('base64')
+    this.readyState = 0
+    this._closed = false
+    const onConnect = () => {
+      const p = (u.pathname || '/') + (u.search || '')
+      this.sock.write(
+        'GET ' + p + ' HTTP/1.1\r\nHost: ' + u.host + '\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        'Sec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\n\r\n'
+      )
+    }
+    this.sock = secure
+      ? tls.connect({ host: u.hostname, port, servername: u.hostname }, onConnect)
+      : net.connect({ host: u.hostname, port }, onConnect)
+    let buf = Buffer.alloc(0)
+    let frags = []
+    this.sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      if (this.readyState === 0) {
+        const end = buf.indexOf('\r\n\r\n')
+        if (end < 0) return
+        const status = buf.subarray(0, end).toString().split('\r\n')[0]
+        if (!/^HTTP\/1\.[01] 101/.test(status)) return this._fail(new Error('WebSocket handshake failed: ' + status))
+        buf = buf.subarray(end + 4)
+        this.readyState = 1
+        this.onopen?.()
+      }
+      for (;;) {
+        if (buf.length < 2) return
+        const fin = (buf[0] & 0x80) !== 0
+        const op = buf[0] & 0x0f
+        let len = buf[1] & 0x7f
+        let off = 2
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4 }
+        else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10 }
+        const masked = (buf[1] & 0x80) !== 0
+        let mask = null
+        if (masked) { if (buf.length < off + 4) return; mask = buf.subarray(off, off + 4); off += 4 }
+        if (buf.length < off + len) return
+        const payload = Buffer.from(buf.subarray(off, off + len))
+        buf = buf.subarray(off + len)
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3]
+        if (op === 0x8) { this._emitClose(payload.length >= 2 ? payload.readUInt16BE(0) : 1005); return }
+        if (op === 0x9) { this._frame(0xa, payload); continue }
+        if (op === 0xa) continue
+        frags.push(payload)
+        if (fin) {
+          const data = Buffer.concat(frags).toString('utf8')
+          frags = []
+          this.onmessage?.({ data })
+        }
+      }
+    })
+    this.sock.on('error', (e) => this._fail(e))
+    this.sock.on('close', () => this._emitClose(1006))
+  }
+  _frame(op, payload) {
+    if (this.readyState !== 1) return
+    const len = payload.length
+    let head
+    if (len < 126) head = Buffer.from([0x80 | op, 0x80 | len])
+    else if (len < 65536) { head = Buffer.alloc(4); head[0] = 0x80 | op; head[1] = 0x80 | 126; head.writeUInt16BE(len, 2) }
+    else { head = Buffer.alloc(10); head[0] = 0x80 | op; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(len), 2) }
+    const mask = crypto.randomBytes(4)
+    const body = Buffer.from(payload)
+    for (let i = 0; i < body.length; i++) body[i] ^= mask[i & 3]
+    this.sock.write(Buffer.concat([head, mask, body]))
+  }
+  send(text) { this._frame(0x1, Buffer.from(String(text), 'utf8')) }
+  close() {
+    try { this._frame(0x8, Buffer.alloc(0)) } catch { /* ignore */ }
+    this._emitClose(1000)
+  }
+  _fail(err) {
+    if (this._closed) return
+    this.onerror?.(err)
+    this._emitClose(1006)
+  }
+  _emitClose(code) {
+    if (this._closed) return
+    this._closed = true
+    this.readyState = 3
+    try { this.sock.destroy() } catch { /* ignore */ }
+    this.onclose?.({ code })
+  }
+}
+
+const NativeWebSocket = typeof globalThis.WebSocket === 'function' && !process.env.ALICE_WS_FORCE_MINI ? globalThis.WebSocket : null
+
+const feed = {
+  ws: null,
+  state: 'idle', // idle | connecting | open | ready | failed
+  connecting: false,
+  lastMessageAt: 0,
+  readyAt: 0,
+  retryAt: 0,
+  attempts: 0,
+  ticksReceived: 0,
+  lastError: '',
+  heartbeat: null,
+}
+const tickStore = new Map() // "EXCH|TOKEN" -> merged tick fields + receivedAt
+const tickBars = new Map() // symbol -> 1-minute bars built from ticks (today)
+
+const sha256hex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex')
+const feedKey = (inst) => inst.exchange + '|' + inst.token
+
+function feedHealthy() {
+  return feed.state === 'ready' && Date.now() - feed.lastMessageAt < FEED_HEALTHY_MS
+}
+
+function closeFeed(reason) {
+  if (feed.heartbeat) { clearInterval(feed.heartbeat); feed.heartbeat = null }
+  const ws = feed.ws
+  feed.ws = null
+  feed.state = 'idle'
+  if (reason) feed.lastError = reason
+  if (ws) { try { ws.close() } catch { /* ignore */ } }
+}
+
+function scheduleFeedRetry(msg) {
+  feed.attempts += 1
+  const delay = Math.min(60000, 2000 * 2 ** Math.min(feed.attempts - 1, 5))
+  feed.retryAt = Date.now() + delay
+  feed.lastError = msg
+  console.warn('[feed] ' + msg + ' - retry in ' + Math.round(delay / 1000) + 's')
+}
+
+function subscribeAll(ws) {
+  const keys = []
+  const seen = new Set()
+  for (const i of INSTRUMENTS) {
+    const k = feedKey(i)
+    if (!seen.has(k)) { seen.add(k); keys.push(k) }
+  }
+  ws.send(JSON.stringify({ k: keys.join('#'), t: 't' }))
+}
+
+function onTick(m) {
+  const key = String(m.e || '').toUpperCase() + '|' + String(m.tk || '')
+  const prev = tickStore.get(key) || {}
+  const merged = { ...prev, ...m, receivedAt: Date.now() }
+  tickStore.set(key, merged)
+  feed.ticksReceived += 1
+  const lp = num(merged.lp)
+  if (!(lp > 0) || m.lp === undefined) return
+  // Build the current 1-minute candle from ticks.
+  const inst = INSTRUMENTS.find((i) => feedKey(i) === key)
+  if (!inst) return
+  const ftSec = Number(m.ft) > 1e9 ? Number(m.ft) : Math.floor(Date.now() / 1000)
+  const minute = Math.floor(ftSec / 60) * 60
+  let bars = tickBars.get(inst.symbol)
+  if (!bars || (bars.length && istDay(bars[0].time) !== istDay(minute))) { bars = []; tickBars.set(inst.symbol, bars) }
+  const vol = num(merged.v)
+  const last = bars[bars.length - 1]
+  if (last && last.time === minute) {
+    last.high = Math.max(last.high, lp)
+    last.low = Math.min(last.low, lp)
+    last.close = lp
+    if (vol >= last.volStart) last.volume = vol - last.volStart
+  } else if (!last || minute > last.time) {
+    bars.push({ time: minute, open: lp, high: lp, low: lp, close: lp, volume: 0, volStart: vol })
+    if (bars.length > 500) bars.shift()
+  }
+}
+
+async function connectFeed() {
+  if (feed.connecting || feed.ws) return
+  const s = loadSession()
+  if (!sessionUsable(s)) return
+  feed.connecting = true
+  feed.state = 'connecting'
+  try {
+    const body = { source: 'API', userId: s.userId }
+    await alice('/open-api/od/v1/profile/invalidateWsSess', body, s, 'high') // best effort
+    const cr = await alice('/open-api/od/v1/profile/createWsSess', body, s, 'high')
+    const ok = cr.ok && String(cr.json?.status || cr.json?.stat || '').toLowerCase() === 'ok'
+    if (!ok) {
+      feed.state = 'failed'
+      return scheduleFeedRetry('createWsSess failed: ' + (cr.json?.message || cr.json?.emsg || 'HTTP ' + cr.status))
+    }
+    const WS = NativeWebSocket || MiniWebSocket
+    const ws = new WS(ALICE_WS_URL)
+    feed.ws = ws
+    feed.state = 'open'
+    ws.onopen = () => {
+      ws.send(JSON.stringify({
+        susertoken: sha256hex(sha256hex(s.userSession)),
+        t: 'c',
+        actid: s.userId + '_API',
+        uid: s.userId + '_API',
+        source: 'API',
+      }))
+      feed.heartbeat = setInterval(() => { try { ws.send(JSON.stringify({ k: '', t: 'h' })) } catch { /* ignore */ } }, 50000)
+    }
+    ws.onmessage = (ev) => {
+      if (feed.ws !== ws) return
+      feed.lastMessageAt = Date.now()
+      let m
+      try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8')) } catch { return }
+      const t = m?.t
+      if (t === 'cf' || t === 'ck') {
+        const okMsg = String(m.k || m.s || '').toUpperCase() === 'OK'
+        if (!okMsg) {
+          closeFeed()
+          feed.state = 'failed'
+          return scheduleFeedRetry('WebSocket login rejected (' + JSON.stringify(m).slice(0, 120) + ')')
+        }
+        feed.state = 'ready'
+        feed.readyAt = Date.now()
+        feed.attempts = 0
+        feed.lastError = ''
+        console.log('[feed] connected to Alice Blue live feed')
+        subscribeAll(ws)
+        return
+      }
+      if (t === 'tk' || t === 'tf' || t === 'dk' || t === 'df') onTick(m)
+    }
+    ws.onerror = (e) => { feed.lastError = 'WebSocket error: ' + (e?.message || e?.error?.message || 'unknown') }
+    ws.onclose = (ev) => {
+      if (feed.ws !== ws) return
+      closeFeed()
+      scheduleFeedRetry('WebSocket closed (code ' + (ev?.code ?? '?') + ')')
+    }
+  } catch (err) {
+    feed.state = 'failed'
+    closeFeed()
+    scheduleFeedRetry('Feed connect error: ' + (err?.message || err))
+  } finally {
+    feed.connecting = false
+  }
+}
+
+// Watchdog: connect during market hours, reconnect when silent, disconnect after close.
+setInterval(() => {
+  const open = isMarketOpen()
+  if (!open) { if (feed.ws) closeFeed(); return }
+  if (!sessionUsable(loadSession())) { if (feed.ws) closeFeed('session not usable'); return }
+  if (feed.ws && feed.state === 'ready' && Date.now() - feed.lastMessageAt > FEED_SILENCE_MS) {
+    closeFeed()
+    scheduleFeedRetry('no data for ' + FEED_SILENCE_MS / 1000 + 's')
+    return
+  }
+  if (!feed.ws && !feed.connecting && Date.now() >= feed.retryAt) void connectFeed()
+}, 3000)
+
+/** Quote built from live ticks, or null if the feed has nothing fresh for it. */
+function tickQuote(inst) {
+  if (!feedHealthy()) return null
+  const t = tickStore.get(feedKey(inst))
+  if (!t) return null
+  const ltp = num(t.lp)
+  if (!(ltp > 0)) return null
+  const prevClose = num(t.c) || prevCloseStore.get(inst.symbol)?.close || 0
+  const change = prevClose ? +(ltp - prevClose).toFixed(2) : 0
+  return {
+    symbol: inst.symbol,
+    name: inst.name,
+    exchange: inst.exchange,
+    kind: inst.kind,
+    ltp,
+    change,
+    changePercent: prevClose ? +((change / prevClose) * 100).toFixed(2) : num(t.pc),
+    open: num(t.o) || ltp,
+    high: num(t.h) || ltp,
+    low: num(t.l) || ltp,
+    prevClose,
+    volume: num(t.v),
+    // The feed is alive (checked above); an index that simply has not moved
+    // is still current, so freshness is the feed's, not this one tick's.
+    ts: feed.lastMessageAt,
+    feedTime: Number(t.ft) || undefined,
+    priceFrom: 'websocket',
+    source: 'aliceblue',
+    stale: false,
+  }
+}
+
+/** 1-minute bars built from ticks, newer than the given time. */
+function tickBarsAfter(inst, afterTime) {
+  const bars = tickBars.get(inst.symbol) || []
+  return bars.filter((b) => b.time > afterTime).map(({ volStart, ...b }) => ({ ...b }))
+}
+
 async function getQuotes(list) {
   const now = Date.now()
-  const minInterval = isMarketOpen() ? 850 : 8000
+  const open = isMarketOpen()
+  // multi/ohlc is now only used for equities and as a fallback, so every 4s is
+  // plenty and leaves most of Alice's 1 req/s budget for candles.
+  const minInterval = open ? 4000 : 8000
 
-  // If cached quotes are fresh, return them instantly
-  const needRefresh = now - lastQuoteFetchTime >= minInterval
+  for (const item of list) wantLive(item)
+  const live = feedHealthy()
+  // First request for an index: wait once so the very first answer is right.
+  const firstIndex = live ? [] : list.filter((i) => i.kind === 'index' && !liveStore.has(i.symbol))
+  if (firstIndex.length) await Promise.all(firstIndex.map((i) => refreshLiveIndex(i)))
+
+  // Start a background refresh when due; answer from the store right away.
+  // Not needed while the WebSocket feed is healthy (ticks replace polling).
+  const needRefresh = !live && now - lastQuoteAttemptTime >= minInterval
   if (needRefresh) {
     if (!inFlightQuotePromise) {
+      lastQuoteAttemptTime = now
       inFlightQuotePromise = fetchAllAliceQuotes().finally(() => {
         inFlightQuotePromise = null
       })
     }
+  }
+  // Only wait when we have nothing to answer with yet (e.g. right after start).
+  if (inFlightQuotePromise && list.some((i) => !quoteStore.has(i.symbol))) {
     await inFlightQuotePromise
   }
 
   const out = []
   for (const item of list) {
+    // Best: live tick from the WebSocket feed.
+    const tick = tickQuote(item)
+    if (tick) { out.push(tick); continue }
     const cached = quoteStore.get(item.symbol)
-    if (cached) {
-      out.push(cached)
-    } else {
-      out.push(getFallbackServerQuote(item))
-    }
+    // Indices: price from real 1-minute candles (see above).
+    const fromCandles = item.kind === 'index' ? liveIndexQuote(item, cached) : null
+    if (fromCandles) { out.push(fromCandles); continue }
+    // Only real Alice Blue prices are ever sent. Missing = left out (no made-up prices).
+    // An index without candle data falls back to multi/ohlc but is flagged stale,
+    // because that endpoint is delayed for indices.
+    if (cached) out.push({ ...cached, stale: item.kind === 'index' || (open && Date.now() - cached.ts > QUOTE_STALE_MS) })
   }
   return out
 }
@@ -571,18 +1105,23 @@ function optionMarket(raw) {
   return OPTION_MARKETS[key] || null
 }
 
+// Index of the header format that last worked, so we stop wasting
+// rate-limit slots trying all three on every refresh.
+let optionHeaderIdx = 0
 async function aliceOptionPost(route, body) {
   const s = loadSession()
   if (!sessionUsable(s)) return null
   // Alice Blue /obrest/optionChain/* endpoints strictly require Bearer <userSession> (format 1: JWT)
-  const headers = [
+  const all = [
     `Bearer ${s.userSession}`,
     `Bearer ${s.userId} ${s.userSession}`,
     `Bearer ${s.userId}:${s.userSession}`,
   ]
-  for (const h of headers) {
+  const order = [optionHeaderIdx, ...[0, 1, 2].filter((i) => i !== optionHeaderIdx)]
+  for (const idx of order) {
+    const h = all[idx]
     try {
-      const res = await fetch(ALICE_BASE + route, {
+      const res = await aliceFetch(ALICE_BASE + route, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -595,6 +1134,7 @@ async function aliceOptionPost(route, body) {
         try {
           const json = JSON.parse(text)
           if (json?.status === 'Ok' || Array.isArray(json?.result)) {
+            optionHeaderIdx = idx
             return json
           }
         } catch { /* not json */ }
@@ -671,85 +1211,6 @@ function getOptionExpiries(market) {
   })
 }
 
-// ---------------------------------------------------------------------------
-// Option Chain & Expiries Fallbacks (Resilient gateway when broker session offline)
-// ---------------------------------------------------------------------------
-function getBackupOptionExpiries(market) {
-  const norm = String(market || '').toUpperCase()
-  if (norm.includes('SENSEX')) {
-    return ['27-NOV-2026', '04-DEC-2026', '11-DEC-2026', '18-DEC-2026', '25-DEC-2026']
-  }
-  return ['26-NOV-2026', '03-DEC-2026', '10-DEC-2026', '17-DEC-2026', '31-DEC-2026']
-}
-
-function getBackupOptionChain(market, expiry) {
-  const norm = String(market || '').toUpperCase().replace(/[\s_-]/g, '')
-  let underlying = 'NIFTY'
-  let exchange = 'NSE'
-  let spot = 24148.20
-  let step = 50
-
-  if (norm.includes('SENSEX')) {
-    underlying = 'SENSEX'
-    exchange = 'BSE'
-    spot = 79486.30
-    step = 100
-  } else if (norm.includes('BANK')) {
-    underlying = 'BANKNIFTY'
-    exchange = 'NSE'
-    spot = 51750.50
-    step = 100
-  } else if (norm.includes('FIN')) {
-    underlying = 'FINNIFTY'
-    exchange = 'NSE'
-    spot = 23920.10
-    step = 50
-  }
-
-  const expiries = getBackupOptionExpiries(market)
-  const activeExpiry = expiry && expiries.includes(expiry) ? expiry : expiries[0]
-  const centerStrike = Math.round(spot / step) * step
-  const rows = []
-
-  for (let i = -12; i <= 12; i++) {
-    const strike = centerStrike + i * step
-    const dist = (strike - spot) / step
-
-    const callOI = Math.round(Math.max(15000, (120000 + Math.max(0, dist) * 45000 - Math.abs(dist - 3) * 12000) * (1 + Math.sin(strike) * 0.12)))
-    const putOI = Math.round(Math.max(15000, (125000 + Math.max(0, -dist) * 48000 - Math.abs(dist + 3) * 12000) * (1 + Math.cos(strike) * 0.12)))
-
-    const callChange = Math.round(callOI * 0.08 * (dist > 0 ? 1 : -0.5))
-    const putChange = Math.round(putOI * 0.09 * (dist < 0 ? 1 : -0.4))
-
-    const callIntrinsic = Math.max(0, spot - strike)
-    const putIntrinsic = Math.max(0, strike - spot)
-    const timeVal = Math.max(15, 220 - Math.abs(dist) * (step * 0.12))
-    const callLtp = +(callIntrinsic + timeVal).toFixed(2)
-    const putLtp = +(putIntrinsic + timeVal).toFixed(2)
-
-    rows.push({
-      strike,
-      callOI,
-      putOI,
-      callChange,
-      putChange,
-      callLtp,
-      putLtp,
-      callPrevOI: callOI - callChange,
-      putPrevOI: putOI - putChange,
-      callToken: `CE_${strike}`,
-      putToken: `PE_${strike}`,
-    })
-  }
-
-  return {
-    underlying,
-    exch: exchange,
-    expiry: activeExpiry,
-    expiries,
-    rows,
-  }
-}
 
 async function getOptionChain(market, expiry, interval = 25) {
   const m = optionMarket(market)
@@ -758,9 +1219,10 @@ async function getOptionChain(market, expiry, interval = 25) {
   const exp = expiry && expiries.includes(expiry) ? expiry : expiries[0]
   if (!exp) return { underlying: m.underlying, exch: m.exch, expiry: null, expiries, rows: [] }
 
-  const ttl = isMarketOpen() ? 4000 : 60000
+  // OI changes slowly; 10s keeps it fresh without eating the 1 req/s budget.
+  const ttl = isMarketOpen() ? 10000 : 60000
   const reqInterval = Number(interval) || 25
-  const rows = await cached(`oc:${m.exch}:${m.underlying}:${exp}:${reqInterval}`, ttl, async () => {
+  const rows = await cachedKeepGood(`oc:${m.exch}:${m.underlying}:${exp}:${reqInterval}`, ttl, async () => {
     // Alice Blue optionChain interval parameter controls strike window (25 -> 50 strikes)
     const attempts = [
       { underlying: m.underlying, expiry: exp, exch: m.exch, interval: reqInterval },
@@ -779,6 +1241,268 @@ async function getOptionChain(market, expiry, interval = 25) {
     return []
   })
   return { underlying: m.underlying, exch: m.exch, expiry: exp, expiries, rows }
+}
+
+// ---------------------------------------------------------------------------
+// OI change monitor (same table as the fib-swing dashboard's oi.py)
+// ---------------------------------------------------------------------------
+// Alice Blue's history API has no OI, but its option chain gives every strike's
+// current OI and previous-day OI (pdoi). So the gateway records the chain every
+// 5 minutes during market hours (on disk, for everyone, even with no viewer),
+// and builds the change table from those snapshots.
+const OI_RECORD_MARKETS = ['NIFTY50', 'SENSEX', 'BANKNIFTY']
+const OI_INDEX_SYMBOL = { NIFTY50: 'NIFTY 50', SENSEX: 'SENSEX', BANKNIFTY: 'BANKNIFTY' }
+const OI_EXPIRIES_TO_RECORD = 2 // nearest two expiries
+const OI_STEP_SEC = 300
+const SESSION_OPEN_MIN = 9 * 60 + 15
+const SESSION_CLOSE_MIN = 15 * 60 + 30
+const oiRecords = new Map() // "MARKET|day|expiry" -> record (today's are kept in memory)
+let oiLastBoundary = 0
+let oiRecording = false
+
+const istDayStr = (sec) => new Date((sec + IST) * 1000).toISOString().slice(0, 10)
+const istMinOfDay = (sec) => Math.floor(((sec + IST) % 86400) / 60)
+const istHms = (sec) => new Date((sec + IST) * 1000).toISOString().slice(11, 19)
+const istDmy = (sec) => istDayStr(sec).split('-').reverse().join('-')
+const dayOpenSec = (day) => Date.parse(day + 'T09:15:00+05:30') / 1000
+const safeName = (s) => String(s).replace(/[^A-Za-z0-9_-]/g, '_')
+
+function oiMarketKey(raw) {
+  const k = String(raw || '').toUpperCase().replace(/[\s_-]/g, '')
+  if (k === 'NIFTY' || k === 'NIFTY50') return 'NIFTY50'
+  if (k === 'NIFTYBANK' || k === 'BANKNIFTY') return 'BANKNIFTY'
+  if (k === 'SENSEX') return 'SENSEX'
+  return null
+}
+
+function oiFile(market, day, expiry) {
+  return path.join(DATA_DIR, 'oi', safeName(market), day, safeName(expiry) + '.json')
+}
+
+function loadOiRecord(market, day, expiry) {
+  const key = market + '|' + day + '|' + expiry
+  const hit = oiRecords.get(key)
+  if (hit) return hit
+  try {
+    const f = oiFile(market, day, expiry)
+    if (fs.existsSync(f)) {
+      const rec = JSON.parse(fs.readFileSync(f, 'utf8'))
+      if (day === istDayStr(Math.floor(Date.now() / 1000))) oiRecords.set(key, rec)
+      return rec
+    }
+  } catch (err) { console.error('[oi] read', err?.message || err) }
+  return null
+}
+
+function saveOiRecord(rec) {
+  const f = oiFile(rec.market, rec.day, rec.expiry)
+  fs.mkdirSync(path.dirname(f), { recursive: true })
+  const tmp = f + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(rec))
+  fs.renameSync(tmp, f)
+}
+
+/** One fresh (uncached) option-chain fetch for recording. */
+async function fetchChainForRecord(m, exp) {
+  for (const interval of [25, 15]) {
+    const json = await aliceOptionPost('/obrest/optionChain/getOptionChain', { underlying: m.underlying, expiry: exp, exch: m.exch, interval })
+    const rows = parseOptionChain(json)
+    if (rows.some((r) => r.callOI > 0 || r.putOI > 0)) return rows
+  }
+  return []
+}
+
+async function recordOiSnapshot(market, t) {
+  const m = optionMarket(market)
+  if (!m) return
+  const expiries = (await getOptionExpiries(market)).slice(0, OI_EXPIRIES_TO_RECORD)
+  const inst = resolveInstrument(OI_INDEX_SYMBOL[market])
+  const spot = inst ? (await getQuotes([inst]))[0]?.ltp || 0 : 0
+  const day = istDayStr(t)
+  for (const exp of expiries) {
+    const rows = await fetchChainForRecord(m, exp)
+    if (!rows.length) { console.warn('[oi] no chain for', market, exp); continue }
+    const key = market + '|' + day + '|' + exp
+    const rec = loadOiRecord(market, day, exp) || { market, day, expiry: exp, pdoi: {}, snaps: [] }
+    oiRecords.set(key, rec)
+    const oi = {}
+    for (const r of rows) {
+      oi[r.strike] = [r.callOI, r.putOI]
+      if (!rec.pdoi[r.strike] && (r.callPrevOI || r.putPrevOI)) rec.pdoi[r.strike] = [r.callPrevOI, r.putPrevOI]
+    }
+    if (rec.snaps.length && rec.snaps[rec.snaps.length - 1].t >= t) continue
+    rec.snaps.push({ t, spot, oi })
+    saveOiRecord(rec)
+  }
+}
+
+// Every 5 minutes (09:20 ... 15:30 IST, on candle close) record each market.
+setInterval(async () => {
+  if (oiRecording || !isMarketOpen() || !sessionUsable(loadSession())) return
+  const now = Math.floor(Date.now() / 1000)
+  const boundary = Math.floor(now / OI_STEP_SEC) * OI_STEP_SEC
+  const min = istMinOfDay(boundary)
+  if (boundary <= oiLastBoundary || min < SESSION_OPEN_MIN + 5 || min > SESSION_CLOSE_MIN) return
+  if (now - boundary > 120) { oiLastBoundary = boundary; return } // too late for this candle
+  oiRecording = true
+  oiLastBoundary = boundary
+  try {
+    for (const market of OI_RECORD_MARKETS) {
+      try { await recordOiSnapshot(market, boundary) } catch (err) { console.error('[oi] record', market, err?.message || err) }
+    }
+  } finally {
+    oiRecording = false
+  }
+}, 5000)
+
+function oiRecordedDays(market) {
+  try {
+    const dir = path.join(DATA_DIR, 'oi', safeName(market))
+    return fs.readdirSync(dir).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse()
+  } catch { return [] }
+}
+
+function oiRecordedExpiries(market, day) {
+  try {
+    return fs.readdirSync(path.join(DATA_DIR, 'oi', safeName(market), day))
+      .filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5))
+  } catch { return [] }
+}
+
+/** Index previous close for a day (from daily candles). */
+async function indexPrevClose(inst, day) {
+  const s = loadSession()
+  if (!inst || !sessionUsable(s)) return null
+  const open = dayOpenSec(day)
+  const rows = await cachedKeepGood('oi-pdc:' + inst.symbol + ':' + day, 6 * 3600 * 1000, () =>
+    aliceHistoryChunk(inst, 'D', open - 20 * 86400, open, s))
+  const prior = (rows || []).filter((r) => istDayStr(r.time) < day).sort((a, b) => a.time - b.time)
+  return prior.length ? prior[prior.length - 1].close : null
+}
+
+/** 1-minute index candles for a day (plus live tick bars for today). */
+async function indexDayCandles(inst, day) {
+  const s = loadSession()
+  if (!inst || !sessionUsable(s)) return []
+  const open = dayOpenSec(day)
+  const now = Math.floor(Date.now() / 1000)
+  const to = Math.min(open + 6.5 * 3600, now)
+  const isToday = day === istDayStr(now)
+  const rows = await cachedKeepGood('oi-idx:' + inst.symbol + ':' + day, isToday ? 60000 : 6 * 3600 * 1000, () =>
+    aliceHistoryChunk(inst, '1', open - 60, to, s))
+  let out = (rows || []).filter((r) => istDayStr(r.time) === day).sort((a, b) => a.time - b.time)
+  if (isToday && out.length) out = out.concat(tickBarsAfter(inst, out[out.length - 1].time))
+  return out
+}
+
+function oiStrikesOf(rec) {
+  const all = new Set()
+  for (const s of rec.snaps) for (const k of Object.keys(s.oi)) all.add(Number(k))
+  return [...all].sort((a, b) => a - b)
+}
+
+function oiDefaultStrikes(all, ref, eachSide = 7) {
+  if (!all.length || !ref) return []
+  const atm = all.reduce((b, k) => (Math.abs(k - ref) < Math.abs(b - ref) ? k : b), all[0])
+  const i = all.indexOf(atm)
+  return all.slice(Math.max(0, i - eachSide), i + eachSide + 1)
+}
+
+/** Port of oi.py build(): one row per interval candle. */
+function buildOiRows(rec, strikes, candles, { interval = 5, baseline = 'prev', positional = false } = {}) {
+  const snaps = rec.snaps
+  if (!snaps.length) return []
+  const want = strikes.map(String)
+  const base = { CE: 0, PE: 0 }
+  const firstSeen = {}
+  for (const k of want) {
+    const first = snaps.find((s) => s.oi[k])
+    if (!first) continue
+    const b = baseline === 'prev' && rec.pdoi[k] ? rec.pdoi[k] : first.oi[k]
+    base.CE += b[0]
+    base.PE += b[1]
+    firstSeen[k] = b
+  }
+  // Sum OI over the strikes at each snapshot (carry a strike forward when missing).
+  const last = { ...firstSeen }
+  const totals = snaps.map((s) => {
+    let ce = 0, pe = 0
+    for (const k of want) {
+      if (s.oi[k]) last[k] = s.oi[k]
+      if (last[k]) { ce += last[k][0]; pe += last[k][1] }
+    }
+    return { t: s.t, spot: s.spot, ce, pe }
+  })
+
+  const step = Math.max(1, Math.round(Number(interval) / 5))
+  const open = dayOpenSec(rec.day)
+  const buckets = new Map()
+  for (const x of totals) {
+    const b = Math.floor((x.t - OI_STEP_SEC - open) / (OI_STEP_SEC * step))
+    if (!buckets.has(b)) buckets.set(b, [])
+    buckets.get(b).push(x)
+  }
+
+  const rows = []
+  let dayLo = null, dayHi = null, prevDiff = 0, dmin = null, dmax = null
+  const firstSkip = baseline === 'first' && step === 1
+  const order = [...buckets.keys()].sort((a, b) => a - b)
+  for (const bi of order) {
+    const xs = buckets.get(bi)
+    const lastX = xs[xs.length - 1]
+    const bStart = open + bi * OI_STEP_SEC * step
+    const bEnd = lastX.t
+    const inB = candles.filter((c) => c.time >= bStart && c.time < bEnd)
+    const hi = inB.length ? Math.max(...inB.map((c) => c.high)) : lastX.spot
+    const lo = inB.length ? Math.min(...inB.map((c) => c.low)) : lastX.spot
+    const upto = candles.filter((c) => c.time < bEnd)
+    const ltp = upto.length ? upto[upto.length - 1].close : lastX.spot
+    const cVal = positional ? lastX.ce : lastX.ce - base.CE
+    const pVal = positional ? lastX.pe : lastX.pe - base.PE
+    const diff = pVal - cVal
+    const denom = Math.max(Math.abs(cVal), Math.abs(pVal)) || 1
+    const strength = (diff / denom) * 100
+    let brk = null
+    if (hi > 0 && lo > 0) {
+      if (dayLo !== null && lo < dayLo) brk = { type: 'DLB', level: +dayLo.toFixed(2) }
+      else if (dayHi !== null && hi > dayHi) brk = { type: 'DHB', level: +dayHi.toFixed(2) }
+      dayLo = dayLo === null ? lo : Math.min(dayLo, lo)
+      dayHi = dayHi === null ? hi : Math.max(dayHi, hi)
+    }
+    const chg = diff - prevDiff
+    const chgPct = prevDiff ? (chg / Math.abs(prevDiff)) * 100 : 0
+    const skip = firstSkip && bi === order[0]
+    let oiBrk = null
+    if (!skip) {
+      if (dmin !== null && diff < dmin) oiBrk = 'low'
+      else if (dmax !== null && diff > dmax) oiBrk = 'high'
+      dmin = dmin === null ? diff : Math.min(dmin, diff)
+      dmax = dmax === null ? diff : Math.max(dmax, diff)
+    }
+    prevDiff = diff
+    if (skip) continue
+    const pcr = cVal ? pVal / cVal : null
+    rows.push({
+      t: bEnd,
+      time: istHms(bEnd),
+      date: istDmy(bEnd),
+      ltp: ltp ? +ltp.toFixed(2) : null,
+      brk,
+      call: Math.round(cVal),
+      put: Math.round(pVal),
+      diff: Math.round(diff),
+      strength: Math.round(strength),
+      chg: Math.round(chg),
+      chg_pct: +chgPct.toFixed(2),
+      pcr: pcr === null ? null : +pcr.toFixed(2),
+      oi_brk: oiBrk,
+      sentiment: Math.abs(strength) < 10 ? 'Sideways' : diff > 0 ? 'Bullish' : 'Bearish',
+      call_abs: Math.round(lastX.ce),
+      put_abs: Math.round(lastX.pe),
+    })
+  }
+  rows.forEach((r, i) => { r.n = i + 1 })
+  return rows
 }
 
 // ---------------------------------------------------------------------------
@@ -921,7 +1645,7 @@ async function handleCallback(query, defaultUser) {
   }
   try {
     const checkSum = crypto.createHash('sha256').update(`${userId}${authCode}${apiSecret}`).digest('hex')
-    const r = await fetch(`${ALICE_BASE}/open-api/od/v1/vendor/getUserDetails`, {
+    const r = await aliceFetch(`${ALICE_BASE}/open-api/od/v1/vendor/getUserDetails`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ checkSum }),
@@ -985,85 +1709,19 @@ const server = http.createServer(async (req, res) => {
         lastError: lastSessionError || undefined,
         persisted: true,
         marketOpen: isMarketOpen(),
+        liveFeed: {
+          state: feed.state,
+          healthy: feedHealthy(),
+          lastMessageAgoMs: feed.lastMessageAt ? Date.now() - feed.lastMessageAt : null,
+          ticksReceived: feed.ticksReceived,
+          lastError: feed.lastError || undefined,
+        },
         session: s ? { userId: s.userId, createdAt: s.createdAt } : null,
         loginUrl: appId ? `https://ant.aliceblueonline.com/?appcode=${encodeURIComponent(appId)}` : null,
         serverTime: Date.now(),
       }, { 'Cache-Control': 'no-store' })
     }
 
-const BENCHMARK_BASE_PRICES = {
-  'NIFTY 50': 24148.20,
-  'BANKNIFTY': 51750.50,
-  'FINNIFTY': 23920.10,
-  'MIDCPNIFTY': 12350.75,
-  'INDIA VIX': 14.85,
-  'SENSEX': 79486.30,
-  'RELIANCE': 1282.50,
-  'TCS': 4145.00,
-  'HDFCBANK': 1742.80,
-  'INFY': 1852.10,
-  'ICICIBANK': 1264.40,
-  'SBIN': 824.60,
-  'ITC': 475.20,
-  'LT': 3550.00,
-  'AXISBANK': 1180.00,
-  'KOTAKBANK': 1720.00,
-  'BHARTIARTL': 1620.00,
-  'HINDUNILVR': 2450.00,
-  'MARUTI': 11200.00,
-  'BAJFINANCE': 6950.00,
-}
-
-function getFallbackServerQuote(inst) {
-  const base = BENCHMARK_BASE_PRICES[inst.symbol] || 1000.0
-  const change = +(base * 0.0035).toFixed(2)
-  const prevClose = +(base - change).toFixed(2)
-  return {
-    symbol: inst.symbol,
-    name: inst.name,
-    exchange: inst.exchange,
-    kind: inst.kind,
-    ltp: base,
-    change,
-    changePercent: +(change / prevClose * 100).toFixed(2),
-    open: +(base - change * 0.5).toFixed(2),
-    high: +(base + Math.abs(change) * 0.8).toFixed(2),
-    low: +(base - Math.abs(change) * 0.6).toFixed(2),
-    prevClose,
-    volume: 1250000,
-    ts: Date.now(),
-    source: 'backup',
-  }
-}
-
-function getBackupServerCandles(inst, tf, range) {
-  const base = BENCHMARK_BASE_PRICES[inst.symbol] || 1000.0
-  const days = RANGE_DAYS[range] || 7
-  const intraday = Boolean(MINUTES[tf])
-  const stepSec = (MINUTES[tf] || 1440) * 60
-  const count = Math.min(intraday ? Math.floor((days * 6.25 * 3600) / stepSec) : days, 180)
-  const now = Math.floor(Date.now() / 1000)
-  const startTime = now - count * stepSec
-  
-  const seed = inst.symbol.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0)
-  const candles = []
-  let price = base * 0.985
-  
-  for (let i = 0; i < count; i++) {
-    const t = startTime + i * stepSec
-    const pseudo = Math.sin((i + seed) * 0.22) * Math.cos((i * 0.11) + seed)
-    const drift = (base - price) * 0.04
-    const delta = (pseudo * (base * 0.0025)) + drift
-    const open = +price.toFixed(2)
-    const close = +(price + delta).toFixed(2)
-    const high = +(Math.max(open, close) + Math.abs(delta) * 0.6).toFixed(2)
-    const low = +(Math.min(open, close) - Math.abs(delta) * 0.5).toFixed(2)
-    const volume = Math.floor(15000 + Math.abs(pseudo) * 80000)
-    candles.push({ time: t, open, high, low, close, volume })
-    price = close
-  }
-  return candles
-}
 
     if (action === 'quotes') {
       const symbols = String(q.symbols || 'NIFTY 50').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 40)
@@ -1071,11 +1729,8 @@ function getBackupServerCandles(inst, tf, range) {
       if (!list.length) return send(res, 400, { error: 'No valid symbols' })
       const quotes = await getQuotes(list)
       if (!quotes.length) {
-        // Resilient fallback: return benchmark quotes when feed is offline
-        const fallback = list.map(getFallbackServerQuote)
-        return send(res, 200, { quotes: fallback, marketOpen: false, serverTime: Date.now(), source: 'backup' }, {
-          'Cache-Control': 'public, s-maxage=5',
-        })
+        // No made-up prices: tell the website plainly that live data is unavailable.
+        return send(res, 503, { error: 'Live data unavailable: Alice Blue session not connected or not responding. No backup data is shown.', source: 'unavailable', serverTime: Date.now() }, { 'Cache-Control': 'no-store' })
       }
       return send(res, 200, { quotes, marketOpen: isMarketOpen(), serverTime: Date.now() }, {
         'Cache-Control': 'public, s-maxage=1, stale-while-revalidate=3',
@@ -1095,9 +1750,9 @@ function getBackupServerCandles(inst, tf, range) {
 
       const open = isMarketOpen()
       const intraday = Boolean(MINUTES[tf])
-      // Keep the cache short while the market is open: the chart polls every
-      // 15s, so a 3s TTL means the newest candle is at most a few seconds old.
-      const ttl = intraday ? (open ? 3000 : 300000) : open ? 15000 : 3600000
+      // Cheap: candles are rebuilt from the shared raw-rows cache in aliceHistory()
+      // (refreshed every 10s while open, within Alice's 1 req/s limit).
+      const ttl = intraday ? (open ? 5000 : 300000) : open ? 30000 : 3600000
       let result = null
       try {
         result = await cached(`h:${inst.symbol}:${tf}:${range}`, ttl, () => aliceHistory(inst, tf, range))
@@ -1106,20 +1761,8 @@ function getBackupServerCandles(inst, tf, range) {
       }
 
       if (!result || !result.candles?.length) {
-        // Resilient fallback: return backup candles so charts never crash with 502
-        const backupCandles = getBackupServerCandles(inst, tf, range)
-        return send(res, 200, {
-          symbol: inst.symbol,
-          name: inst.name,
-          exchange: inst.exchange,
-          timeframe: tf,
-          range,
-          source: 'backup',
-          clamped: false,
-          marketOpen: false,
-          serverTime: Date.now(),
-          candles: backupCandles,
-        }, { 'Cache-Control': 'public, s-maxage=15' })
+        // No made-up candles: the chart shows a clear "unavailable" message instead.
+        return send(res, 503, { error: 'Live data unavailable: Alice Blue session not connected or not responding. No backup data is shown.', source: 'unavailable', serverTime: Date.now() }, { 'Cache-Control': 'no-store' })
       }
       return send(res, 200, {
         symbol: inst.symbol,
@@ -1149,7 +1792,7 @@ function getBackupServerCandles(inst, tf, range) {
         console.error('[option-expiries]', e)
       }
       if (!expiries || !expiries.length) {
-        expiries = getBackupOptionExpiries(market)
+        return send(res, 503, { error: 'Live data unavailable: Alice Blue session not connected or not responding. No backup data is shown.', source: 'unavailable', serverTime: Date.now() }, { 'Cache-Control': 'no-store' })
       }
       return send(res, 200, { market, expiries, serverTime: Date.now() }, {
         'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
@@ -1167,7 +1810,8 @@ function getBackupServerCandles(inst, tf, range) {
         console.error('[option-chain]', e)
       }
       if (!chain || !chain.rows || !chain.rows.length) {
-        chain = getBackupOptionChain(market, String(q.expiry || '') || undefined)
+        // No made-up OI. The OI page falls back to the admin's saved snapshot.
+        return send(res, 503, { error: 'Live data unavailable: Alice Blue session not connected or not responding. No backup data is shown.', source: 'unavailable', serverTime: Date.now() }, { 'Cache-Control': 'no-store' })
       }
       return send(res, 200, {
         market,
@@ -1179,6 +1823,58 @@ function getBackupServerCandles(inst, tf, range) {
         serverTime: Date.now(),
         rows: chain.rows,
       }, { 'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=4' })
+    }
+
+    if (action === 'oi-meta') {
+      // Days, expiries and strikes available for the OI change table.
+      const market = oiMarketKey(q.market)
+      if (!market) return send(res, 400, { error: 'Unknown market. Use NIFTY50, SENSEX or BANKNIFTY' })
+      const today = istDayStr(Math.floor(Date.now() / 1000))
+      const day = /^d{4}-d{2}-d{2}$/.test(String(q.date || '')) ? String(q.date) : today
+      const days = oiRecordedDays(market)
+      let expiries = oiRecordedExpiries(market, day)
+      if (day === today) {
+        const live = (await getOptionExpiries(market).catch(() => [])).slice(0, OI_EXPIRIES_TO_RECORD)
+        expiries = [...new Set([...live, ...expiries])]
+      }
+      const expiry = expiries.includes(String(q.expiry || '')) ? String(q.expiry) : expiries[0] || null
+      const rec = expiry ? loadOiRecord(market, day, expiry) : null
+      const all = rec ? oiStrikesOf(rec) : []
+      const inst = resolveInstrument(OI_INDEX_SYMBOL[market])
+      const prevClose = await indexPrevClose(inst, day).catch(() => null)
+      const ref = prevClose || rec?.snaps?.[0]?.spot || null
+      return send(res, 200, {
+        market, day, today, days, expiries, expiry,
+        strikes: all, defaultStrikes: oiDefaultStrikes(all, ref), prevClose,
+        snapshots: rec ? rec.snaps.length : 0,
+        recordingFrom: days.length ? days[days.length - 1] : null,
+      }, { 'Cache-Control': 'no-store' })
+    }
+
+    if (action === 'oi-change') {
+      const market = oiMarketKey(q.market)
+      if (!market) return send(res, 400, { error: 'Unknown market. Use NIFTY50, SENSEX or BANKNIFTY' })
+      const day = /^d{4}-d{2}-d{2}$/.test(String(q.date || '')) ? String(q.date) : istDayStr(Math.floor(Date.now() / 1000))
+      const expiry = String(q.expiry || '')
+      const rec = expiry ? loadOiRecord(market, day, expiry) : null
+      const inst = resolveInstrument(OI_INDEX_SYMBOL[market])
+      const prevClose = await indexPrevClose(inst, day).catch(() => null)
+      if (!rec || !rec.snaps.length) {
+        return send(res, 200, { market, day, expiry, rows: [], strikes: [], prevClose, contracts: 0,
+          note: 'No OI recorded for this day and expiry yet. The server records every 5 minutes from 09:20 IST while the market is open.' },
+        { 'Cache-Control': 'no-store' })
+      }
+      const all = oiStrikesOf(rec)
+      let strikes = String(q.strikes || '').split(',').map(Number).filter((k) => all.includes(k))
+      if (!strikes.length) strikes = oiDefaultStrikes(all, prevClose || rec.snaps[0].spot)
+      const candles = await indexDayCandles(inst, day).catch(() => [])
+      const rows = buildOiRows(rec, strikes, candles, {
+        interval: [5, 15, 30, 60].includes(Number(q.interval)) ? Number(q.interval) : 5,
+        baseline: q.baseline === 'first' ? 'first' : 'prev',
+        positional: q.positional === '1' || q.positional === 'true',
+      })
+      return send(res, 200, { market, day, expiry, rows, strikes, prevClose, contracts: strikes.length * 2,
+        lastSnapshot: rec.snaps[rec.snaps.length - 1].t }, { 'Cache-Control': 'no-store' })
     }
 
     if (action === 'stream') {
@@ -1216,7 +1912,7 @@ function getBackupServerCandles(inst, tf, range) {
       if (!authCode) return send(res, 400, { success: false, error: 'authCode is required. Login at the Alice Blue URL and paste the redirect URL or authCode.' })
       if (!userId) return send(res, 400, { success: false, error: 'Client ID is required (set ALICE_BLUE_USER_ID).' })
       const checkSum = crypto.createHash('sha256').update(`${userId}${authCode}${apiSecret}`).digest('hex')
-      const r = await fetch(`${ALICE_BASE}/open-api/od/v1/vendor/getUserDetails`, {
+      const r = await aliceFetch(`${ALICE_BASE}/open-api/od/v1/vendor/getUserDetails`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ checkSum }),
@@ -1271,7 +1967,7 @@ function getBackupServerCandles(inst, tf, range) {
           let msg = ''
           let status = 'error'
           try {
-            const r = await fetch(`${ALICE_BASE}/open-api/od/ChartAPIService/chart/get/multi/ohlc`, {
+            const r = await aliceFetch(`${ALICE_BASE}/open-api/od/ChartAPIService/chart/get/multi/ohlc`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Authorization: v.header },
               body: JSON.stringify([{ exchange: 'NSE', token: '26000' }]),

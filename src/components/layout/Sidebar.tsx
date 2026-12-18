@@ -39,7 +39,7 @@ const clientNavItems: NavItem[] = [
   { path: '/app', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/app/indian-markets', label: 'Indian Markets', icon: TrendingUp, isLive: true },
   { path: '/app/chart', label: 'Live Chart', icon: LineChart },
-  { path: '/app/oi', label: 'OI Analysis', icon: BarChart3 },
+  { path: '/app/oi', label: 'OI Change', icon: BarChart3 },
   { path: '/app/learning', label: 'Learning', icon: GraduationCap },
   { path: '/app/subscription', label: 'My Subscription', icon: CreditCard },
 ]
@@ -82,7 +82,7 @@ export default function Sidebar({ isClient = false, isOpen = false, onClose }: S
         { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { path: '/indian-markets', label: 'Indian Markets', icon: TrendingUp, isLive: true },
         { path: '/chart', label: 'Live Chart', icon: LineChart },
-        { path: '/oi', label: 'OI Analysis', icon: BarChart3 },
+        { path: '/oi', label: 'OI Change', icon: BarChart3 },
         { path: '/create', label: 'Create / Edit Analysis', icon: PenSquare },
         { path: '/preview', label: 'Live Preview', icon: Eye },
       ],

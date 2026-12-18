@@ -663,7 +663,10 @@ export default function LiveChart({
 
       const nowBucket = toChartTime(bucketStart(timeframe, Math.floor(Date.now() / 1000)))
       const last = data[data.length - 1]
-      const sane = q.ltp > 0 && last.close > 0 && Math.abs(q.ltp - last.close) / last.close < 0.15
+      // Guard against a bad tick (e.g. a stale/other-instrument price) blowing up the chart.
+      // Stale quotes are already dropped in aliceBlueService; an index cannot really
+      // move 3% between two ticks, so anything bigger is treated as bad data.
+      const sane = !q.stale && q.ltp > 0 && last.close > 0 && Math.abs(q.ltp - last.close) / last.close < 0.03
       if (!sane) return
       lastPriceRef.current = q.ltp
 
