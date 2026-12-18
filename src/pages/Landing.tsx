@@ -102,14 +102,14 @@ export default function Landing() {
           </div>
           <div className="flex items-center gap-3">
             <button
-              onClick={() => navigate('/dashboard')}
+              onClick={() => navigate('/login')}
               className="text-xs font-medium px-4 py-2 rounded-md transition-colors hover:text-white"
               style={{ color: 'var(--text-secondary)' }}
             >
               Login
             </button>
             <button
-              onClick={() => navigate('/dashboard')}
+              onClick={() => scrollToSection('pricing')}
               className="text-xs font-medium px-4 py-2 rounded-md text-white transition-all duration-200 hover:brightness-110"
               style={{ backgroundColor: 'var(--accent-indigo)' }}
             >
@@ -134,20 +134,20 @@ export default function Landing() {
             <p className="text-sm leading-relaxed mb-8 max-w-md" style={{ color: 'var(--text-secondary)' }}>
               Daily NIFTY & SENSEX analysis with precise zones, clear bias and invalidation levels. No signals. No noise. Just structured market insight.
             </p>
-            <div className="flex items-center gap-3 mb-8">
+            <div className="flex flex-wrap items-center gap-3 mb-8">
               <button
-                onClick={() => navigate('/dashboard')}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-md text-sm font-medium text-white transition-all duration-200"
+                onClick={() => navigate('/login')}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-md text-sm font-medium text-white transition-all duration-200 hover:brightness-110"
                 style={{ backgroundColor: 'var(--accent-indigo)', boxShadow: '0 0 30px rgba(99,102,241,0.25)' }}
               >
                 Get Today's Analysis <ArrowRight size={14} />
               </button>
               <button
-                onClick={() => navigate('/register')}
-                className="px-5 py-2.5 rounded-md border text-sm font-medium transition-all duration-200 hover:bg-[var(--bg-tertiary)]"
+                onClick={() => scrollToSection('pricing')}
+                className="px-5 py-2.5 rounded-md border text-sm font-medium transition-all duration-200 hover:bg-[var(--bg-tertiary)] hover:text-white"
                 style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
               >
-                Create Account
+                View Plans
               </button>
             </div>
             <div className="flex items-center gap-5">
@@ -315,7 +315,7 @@ export default function Landing() {
 
             <div className="flex items-center gap-3">
               <button
-                onClick={() => navigate('/register')}
+                onClick={() => scrollToSection('pricing')}
                 className="px-4 py-2 rounded-md text-xs font-semibold text-white transition-all hover:brightness-110"
                 style={{ backgroundColor: 'var(--accent-indigo)' }}
               >

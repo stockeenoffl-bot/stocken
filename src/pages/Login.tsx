@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { isKnownSuperAdminEmail } from '@/contexts/AuthContext'
 import { MANUAL_PAYMENT } from '@/services/subscriptionService'
 import { motion } from 'framer-motion'
+import { toast } from 'sonner'
 import {
   Mail,
   Lock,
@@ -11,23 +12,21 @@ import {
   Eye,
   EyeOff,
   AlertTriangle,
-  Clock,
   MessageCircle,
   ShieldAlert,
 } from 'lucide-react'
 
 type LoginNotice =
-  | { type: 'error'; title?: string; message: string }
-  | { type: 'pending'; email: string }
-  | { type: 'blocked'; status: string }
+  | { type: 'error'; message: string }
+  | { type: 'not-accepted'; email: string; status: string }
   | null
 
 function formatAuthError(message: string): string {
   if (/invalid login credentials/i.test(message)) {
-    return 'Invalid email or password. Please check your credentials or use Forgot Password.'
+    return 'Account not accepted or invalid credentials. Please contact the administrator for access, or sign in with an approved email address.'
   }
   if (/email not confirmed/i.test(message)) {
-    return 'Your email address is not confirmed yet. Please verify your email or contact an administrator.'
+    return 'This account has not been activated yet. Please contact the administrator or use an approved email.'
   }
   if (/too many requests/i.test(message)) {
     return 'Too many login attempts. Please wait a minute and try again.'
@@ -57,7 +56,9 @@ export default function Login() {
       })
 
       if (signInError) {
-        setNotice({ type: 'error', message: formatAuthError(signInError.message) })
+        const msg = formatAuthError(signInError.message)
+        setNotice({ type: 'error', message: msg })
+        toast.error(msg)
         return
       }
 
@@ -66,7 +67,7 @@ export default function Login() {
         return
       }
 
-      // Super Admin email is always permitted into the Master Console
+      // Super Admin email always goes straight into the Master Console
       if (isKnownSuperAdminEmail(data.user.email)) {
         navigate('/dashboard', { replace: true })
         return
@@ -87,15 +88,15 @@ export default function Login() {
         return
       }
 
-      if (status === 'pending') {
-        await supabase.auth.signOut()
-        setNotice({ type: 'pending', email: data.user.email || cleanEmail })
-        return
-      }
-
+      // Block anyone who was NOT explicitly granted active access by Admin
       if (status !== 'active') {
         await supabase.auth.signOut()
-        setNotice({ type: 'blocked', status })
+        setNotice({
+          type: 'not-accepted',
+          email: data.user.email || cleanEmail,
+          status,
+        })
+        toast.error('Access not granted for this account. Please contact Admin or use another email.')
         return
       }
 
@@ -105,8 +106,9 @@ export default function Login() {
         navigate('/app', { replace: true })
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to sign in'
-      setNotice({ type: 'error', message: formatAuthError(msg) })
+      const msg = formatAuthError(err instanceof Error ? err.message : 'Failed to sign in')
+      setNotice({ type: 'error', message: msg })
+      toast.error(msg)
     } finally {
       setLoading(false)
     }
@@ -131,29 +133,19 @@ export default function Login() {
               Zonal Edge
             </span>
           </Link>
-          <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">Welcome Back</h1>
+          <h1 className="text-2xl font-bold text-[var(--text-primary)] tracking-tight">Member Sign In</h1>
           <p className="text-xs text-[var(--text-muted)] mt-1.5">
-            Sign in to access live market zones &amp; analytics
+            Sign in with the credentials provided by your administrator
           </p>
         </div>
 
         {notice?.type === 'error' && (
-          <div className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-start gap-2.5">
-            <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-400" />
-            <span className="leading-relaxed">{notice.message}</span>
-          </div>
-        )}
-
-        {notice?.type === 'pending' && (
-          <div className="mb-5 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-100 text-xs space-y-2.5">
+          <div className="mb-5 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs space-y-2.5">
             <div className="flex items-start gap-2.5">
-              <Clock size={16} className="shrink-0 mt-0.5 text-amber-400" />
+              <AlertTriangle size={16} className="shrink-0 mt-0.5 text-rose-400" />
               <div className="space-y-1">
-                <p className="font-semibold text-amber-300">Account Pending Admin Approval</p>
-                <p className="text-[var(--text-secondary)] leading-relaxed">
-                  Your account (<span className="font-mono text-white">{notice.email}</span>) is registered,
-                  but an administrator must provide access before you can log in. Once approved, you can sign in immediately.
-                </p>
+                <p className="font-bold text-rose-300">Access Not Accepted</p>
+                <p className="leading-relaxed text-[var(--text-secondary)]">{notice.message}</p>
               </div>
             </div>
             <a
@@ -168,17 +160,39 @@ export default function Login() {
           </div>
         )}
 
-        {notice?.type === 'blocked' && (
-          <div className="mb-5 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs space-y-2">
+        {notice?.type === 'not-accepted' && (
+          <div className="mb-5 p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-100 text-xs space-y-3">
             <div className="flex items-start gap-2.5">
-              <ShieldAlert size={16} className="shrink-0 mt-0.5 text-rose-400" />
+              <ShieldAlert size={18} className="shrink-0 mt-0.5 text-amber-400" />
               <div className="space-y-1">
-                <p className="font-semibold text-rose-300">Account Access Restricted</p>
+                <p className="font-bold text-amber-300">Account Not Accepted</p>
                 <p className="text-[var(--text-secondary)] leading-relaxed">
-                  Your account is currently <span className="uppercase font-semibold text-rose-300">{notice.status}</span>.
-                  Please contact support to restore access.
+                  Access has not been granted for <span className="font-mono text-white">{notice.email}</span>.
+                  Please contact the administrator to activate your account, or sign in using an approved email address.
                 </p>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pl-6">
+              <a
+                href={MANUAL_PAYMENT.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-400 hover:bg-emerald-500/25 transition-colors"
+              >
+                <MessageCircle size={13} />
+                Contact Admin on WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail('')
+                  setPassword('')
+                  setNotice(null)
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-white transition-colors"
+              >
+                Use Another Email
+              </button>
             </div>
           </div>
         )}
@@ -260,14 +274,22 @@ export default function Login() {
           </button>
         </form>
 
-        <p className="text-center text-xs text-[var(--text-muted)] mt-6">
-          Don&apos;t have an account?{' '}
-          <Link to="/register" className="text-[var(--accent-indigo)] font-semibold hover:underline">
-            Create an account
-          </Link>
-        </p>
+        <div className="mt-6 p-3.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-center space-y-1.5">
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            New accounts are created directly by the Zonal Edge administrator.
+          </p>
+          <a
+            href={MANUAL_PAYMENT.whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 hover:underline"
+          >
+            <MessageCircle size={13} />
+            Contact Admin on WhatsApp for Access
+          </a>
+        </div>
 
-        <div className="mt-7 pt-4 border-t border-[var(--border-subtle)] flex items-center justify-center gap-4 text-[11px] text-[var(--text-muted)]">
+        <div className="mt-6 pt-4 border-t border-[var(--border-subtle)] flex items-center justify-center gap-4 text-[11px] text-[var(--text-muted)]">
           <Link to="/terms" className="hover:text-white transition-colors">
             Terms of Service
           </Link>

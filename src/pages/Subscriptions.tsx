@@ -17,7 +17,11 @@ import {
   UserCheck,
   Ban,
   Send,
+  Download,
+  FileText,
 } from 'lucide-react'
+import { userService, formatISTDate, formatISTTime } from '@/services/userService'
+import { exportUsersToCSV, exportUsersToPDF } from '@/lib/exportUsers'
 import {
   subscriptionService,
   COMPLIANCE_PLANS,
@@ -898,13 +902,47 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
             Manual billing — verify payments you received, then grant, extend or revoke subscriber plans.
           </p>
         </div>
-        <button
-          onClick={() => openGrantModal(null, null)}
-          className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-[var(--accent-indigo)] text-white hover:brightness-110 transition-all shadow-md shrink-0"
-        >
-          <Plus size={15} />
-          <span>Grant Subscription</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const rows = await userService.getAllUsersForExport()
+                exportUsersToCSV(rows, 'zonal-edge-subscribers')
+                toast.success(`Exported ${rows.length} subscribers to CSV`)
+              } catch (e) {
+                toast.error('Export failed: ' + errMsg(e))
+              }
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <Download size={14} />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const rows = await userService.getAllUsersForExport()
+                exportUsersToPDF(rows, 'zonal-edge-subscribers')
+                toast.success(`Exported ${rows.length} subscribers to PDF`)
+              } catch (e) {
+                toast.error('Export failed: ' + errMsg(e))
+              }
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500/10 border border-amber-500/30 text-amber-300 hover:bg-amber-500/20"
+          >
+            <FileText size={14} />
+            <span>Export PDF</span>
+          </button>
+          <button
+            onClick={() => openGrantModal(null, null)}
+            className="flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-[var(--accent-indigo)] text-white hover:brightness-110 transition-all shadow-md"
+          >
+            <Plus size={15} />
+            <span>Grant Subscription</span>
+          </button>
+        </div>
       </div>
 
       {/* Quick Metrics Bar */}
@@ -991,6 +1029,8 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
                         <th className="p-3">Subscriber</th>
+                        <th className="p-3">Mobile</th>
+                        <th className="p-3">Created</th>
                         <th className="p-3">Plan</th>
                         <th className="p-3">Status</th>
                         <th className="p-3">Expiry</th>
@@ -1013,6 +1053,13 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                               <td className="p-3">
                                 <div className="font-semibold text-[var(--text-primary)]">{s.full_name}</div>
                                 <div className="font-mono text-[10px] text-[var(--text-muted)]">{s.email}</div>
+                              </td>
+                              <td className="p-3 font-mono text-[11px] text-[var(--text-primary)]">
+                                {s.phone || '—'}
+                              </td>
+                              <td className="p-3 font-mono text-[11px] whitespace-nowrap">
+                                <div className="text-[var(--text-primary)]">{formatISTDate(s.created_at)}</div>
+                                <div className="text-[10px] text-[var(--text-muted)]">{formatISTTime(s.created_at)}</div>
                               </td>
                               <td className="p-3">
                                 <div className="font-semibold text-[var(--text-primary)]">
@@ -1086,7 +1133,7 @@ export default function Subscriptions({ isClient = false }: { isClient?: boolean
                         })
                       ) : (
                         <tr>
-                          <td colSpan={5} className="p-6 text-center text-[var(--text-muted)]">
+                          <td colSpan={7} className="p-6 text-center text-[var(--text-muted)]">
                             No registered users yet.
                           </td>
                         </tr>

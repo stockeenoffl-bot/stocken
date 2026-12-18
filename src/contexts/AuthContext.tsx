@@ -8,6 +8,7 @@ export interface Profile {
   full_name: string | null
   display_name: string | null
   avatar_url: string | null
+  phone?: string | null
   role: 'super_admin' | 'admin' | 'analyst' | 'editor' | 'user'
   status: 'active' | 'inactive' | 'suspended' | 'banned' | 'pending'
 }
@@ -17,6 +18,7 @@ interface AuthContextType {
   user: User | null
   profile: Profile | null
   loading: boolean
+  initialLoading: boolean
   isAdmin: boolean
   isSuperAdmin: boolean
   isEditor: boolean
@@ -38,6 +40,7 @@ const AuthContext = createContext<AuthContextType>({
   user: null,
   profile: null,
   loading: true,
+  initialLoading: true,
   isAdmin: false,
   isSuperAdmin: false,
   isEditor: false,
@@ -70,9 +73,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [loading, setLoading] = useState(true)
+  const [initialLoading, setInitialLoading] = useState(true)
   const [isRecovery, setIsRecovery] = useState(false)
 
-  // Guard against out-of-order async profile fetches
   const fetchSeqRef = useRef(0)
 
   const fetchProfile = useCallback(async (authUser: User): Promise<Profile | null> => {
@@ -83,7 +86,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, email, full_name, display_name, avatar_url, role, status')
+        .select('id, email, full_name, display_name, avatar_url, phone, role, status')
         .eq('id', authUser.id)
         .maybeSingle()
 
@@ -92,75 +95,120 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!error && data) {
         let resolved = data as Profile
 
-        // Guarantee known Super Admin email always has super_admin + active access
-        if (knownSuperAdmin && (resolved.role !== 'super_admin' || resolved.status !== 'active')) {
-          resolved = { ...resolved, role: 'super_admin', status: 'active' }
-          // Best-effort sync to DB (requires super_admin enum value from migration)
-          void supabase
+        // Synchronously ensure DB row for known Super Admin has admin/super_admin + active
+        // BEFORE loading=false so Postgres RLS public.is_admin() succeeds on very first query!
+        if (
+          knownSuperAdmin &&
+          (!['super_admin', 'admin'].includes(resolved.role) || resolved.status !== 'active')
+        ) {
+          const { error: superErr } = await supabase
             .from('profiles')
             .update({ role: 'super_admin', status: 'active' })
             .eq('id', authUser.id)
-            .then(({ error: upErr }) => {
-              if (upErr) {
-                // Fallback if enum hasn't been migrated yet
-                void supabase
-                  .from('profiles')
-                  .update({ role: 'admin', status: 'active' })
-                  .eq('id', authUser.id)
-              }
-            })
+
+          if (superErr) {
+            // Fallback to 'admin' if DB still uses old 2-value user_role enum
+            await supabase
+              .from('profiles')
+              .update({ role: 'admin', status: 'active' })
+              .eq('id', authUser.id)
+          }
+          resolved = { ...resolved, role: 'super_admin', status: 'active' }
+        } else if (knownSuperAdmin) {
+          resolved = { ...resolved, role: 'super_admin', status: 'active' }
         }
 
+        if (seq !== fetchSeqRef.current) return null
         setProfile(resolved)
         return resolved
       }
 
-      // Self-healing when profile row is missing (e.g., legacy auth.users account)
-      const metadataRole = (authUser.user_metadata?.role as string | undefined)?.toLowerCase()
-      const assignedRole: Profile['role'] = knownSuperAdmin
-        ? 'super_admin'
-        : metadataRole === 'editor' || metadataRole === 'analyst'
-        ? 'editor'
-        : 'user'
-      const assignedStatus: Profile['status'] = knownSuperAdmin ? 'active' : 'pending'
+      // Self-healing when profile row is missing
       const fullName =
         (authUser.user_metadata?.full_name as string | undefined)?.trim() ||
         authUser.email?.split('@')[0] ||
         (knownSuperAdmin ? 'Super Admin' : 'Trader')
+      const phone = (authUser.user_metadata?.phone as string | undefined)?.trim() || null
 
-      const { data: created } = await supabase
-        .from('profiles')
-        .upsert(
-          {
-            id: authUser.id,
-            email: authUser.email || userEmail,
-            full_name: fullName,
-            display_name: fullName,
-            role: assignedRole,
-            status: assignedStatus,
-          },
-          { onConflict: 'id' }
-        )
-        .select('id, email, full_name, display_name, avatar_url, role, status')
-        .maybeSingle()
+      let createdRow: Profile | null = null
+
+      if (knownSuperAdmin) {
+        // Try super_admin first, fallback to admin if enum hasn't been converted yet
+        const { data: c1, error: e1 } = await supabase
+          .from('profiles')
+          .upsert(
+            {
+              id: authUser.id,
+              email: authUser.email || userEmail,
+              full_name: fullName,
+              display_name: fullName,
+              phone,
+              role: 'super_admin',
+              status: 'active',
+            },
+            { onConflict: 'id' }
+          )
+          .select('id, email, full_name, display_name, avatar_url, phone, role, status')
+          .maybeSingle()
+
+        if (!e1 && c1) {
+          createdRow = c1 as Profile
+        } else {
+          const { data: c2 } = await supabase
+            .from('profiles')
+            .upsert(
+              {
+                id: authUser.id,
+                email: authUser.email || userEmail,
+                full_name: fullName,
+                display_name: fullName,
+                phone,
+                role: 'admin',
+                status: 'active',
+              },
+              { onConflict: 'id' }
+            )
+            .select('id, email, full_name, display_name, avatar_url, phone, role, status')
+            .maybeSingle()
+          if (c2) createdRow = { ...(c2 as Profile), role: 'super_admin' }
+        }
+      } else {
+        const { data: cUser } = await supabase
+          .from('profiles')
+          .upsert(
+            {
+              id: authUser.id,
+              email: authUser.email || userEmail,
+              full_name: fullName,
+              display_name: fullName,
+              phone,
+              role: 'user',
+              status: 'pending',
+            },
+            { onConflict: 'id' }
+          )
+          .select('id, email, full_name, display_name, avatar_url, phone, role, status')
+          .maybeSingle()
+        if (cUser) createdRow = cUser as Profile
+      }
 
       if (seq !== fetchSeqRef.current) return null
 
-      const fallbackProfile: Profile = (created as Profile | null) || {
+      const fallbackProfile: Profile = createdRow || {
         id: authUser.id,
         email: authUser.email || userEmail,
         full_name: fullName,
         display_name: fullName,
         avatar_url: null,
-        role: assignedRole,
-        status: assignedStatus,
+        phone,
+        role: knownSuperAdmin ? 'super_admin' : 'user',
+        status: knownSuperAdmin ? 'active' : 'pending',
       }
       setProfile(fallbackProfile)
       return fallbackProfile
     } catch (err) {
       console.error('Unexpected error fetching profile:', err)
       if (seq !== fetchSeqRef.current) return null
-      // Ensure known super admin is never locked out by transient fetch errors
       if (isKnownSuperAdminEmail(authUser.email)) {
         const emergencyAdmin: Profile = {
           id: authUser.id,
@@ -179,6 +227,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       if (seq === fetchSeqRef.current) {
         setLoading(false)
+        setInitialLoading(false)
       }
     }
   }, [])
@@ -186,14 +235,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true
 
-    // Detect recovery hash or query params on initial page load
     const hash = window.location.hash || ''
     const search = window.location.search || ''
     if (hash.includes('type=recovery') || search.includes('type=recovery')) {
       setIsRecovery(true)
     }
 
-    // Initial session bootstrap
     supabase.auth
       .getSession()
       .then(({ data: { session: initialSession } }) => {
@@ -205,13 +252,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } else {
           setProfile(null)
           setLoading(false)
+          setInitialLoading(false)
         }
       })
       .catch(() => {
-        if (mounted) setLoading(false)
+        if (mounted) {
+          setLoading(false)
+          setInitialLoading(false)
+        }
       })
 
-    // Subscribe to auth state transitions (never await Supabase calls synchronously inside callback)
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, nextSession) => {
@@ -225,7 +275,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(nextSession?.user ?? null)
 
       if (nextSession?.user) {
-        // Keep loading=true until profile resolves on sign-in so RouteGuards never redirect early
         if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
           setLoading(true)
         }
@@ -240,6 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null)
         setIsRecovery(false)
         setLoading(false)
+        setInitialLoading(false)
       }
     })
 
@@ -279,6 +329,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null)
     setProfile(null)
     setLoading(false)
+    setInitialLoading(false)
   }, [])
 
   const clearRecovery = useCallback(() => {
@@ -292,6 +343,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         loading,
+        initialLoading,
         isAdmin,
         isSuperAdmin,
         isEditor,
